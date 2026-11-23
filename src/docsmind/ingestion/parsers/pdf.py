@@ -97,8 +97,10 @@ class PDFParser:
             # Full text
             # -----------------------------------------------------------------
 
+            # Postgres text columns reject NUL (0x00) bytes, which some PDFs
+            # emit in extracted text; strip them at the source.
             pages_text = [
-                page.get_text()
+                page.get_text().replace("\x00", "")
                 for page in doc
             ]
 
@@ -287,7 +289,7 @@ class PDFParser:
         active_by_level: dict[int, Section] = {}
 
         for level, title, page_number in toc:
-            title = title.strip()
+            title = title.replace("\x00", "").strip()
 
             if not title:
                 continue

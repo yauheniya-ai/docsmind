@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "wouter"
 import { AlertTriangle, Library, Plus, RotateCcw, Send, Sparkles, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { SelectMenu } from "@/components/ui/select-menu"
+import { MultiSelectMenu } from "@/components/ui/select-menu"
 import Graph3D from "@/components/art/Graph3D"
 import { AgentTrace } from "@/components/chat/AgentTrace"
 import { ChangeCard } from "@/components/chat/ChangeCard"
@@ -55,7 +55,7 @@ function errorText(turn: Turn): string {
 export function Workspace() {
   const params = new URLSearchParams(window.location.search)
   const [query, setQuery] = useState("")
-  const [scope, setScope] = useState<string>(() => params.get("scope") ?? "all")
+  const [scope, setScope] = useState<string[]>(() => (params.get("scope") ?? "").split(",").filter(Boolean))
   const [turns, setTurns] = useState<Turn[]>([])
   const [conversationId, setConversationId] = useState<string | null>(() => params.get("c"))
   const [loadingConversation, setLoadingConversation] = useState(() => params.get("c") !== null)
@@ -142,7 +142,7 @@ export function Workspace() {
           {
             message: text,
             conversation_id: conversationRef.current,
-            version_ids: scope === "all" ? undefined : [scope],
+            version_ids: scope.length === 0 ? undefined : scope,
           },
           (event) => {
             if (event.type === "answer") {
@@ -332,14 +332,14 @@ export function Workspace() {
           }}
           className="rounded-2xl border border-border/80 bg-card shadow-sm transition-all focus-within:border-primary/50 focus-within:ring-4 focus-within:ring-primary/10"
         >
-          <SelectMenu
+          <MultiSelectMenu
             aria-label="Search scope"
+            allLabel="All Documents in the Register"
             placement="top"
             value={scope}
             onChange={setScope}
             triggerClassName="rounded-t-2xl border-b border-border/60 hover:bg-secondary/30 transition-colors"
             options={[
-              { value: "all", label: "All Documents in the Register" },
               ...(documents ?? []).map((doc) => ({
                 value: doc.id,
                 label: doc.title,

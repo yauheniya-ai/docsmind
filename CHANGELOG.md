@@ -2,13 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.4] - 2026-11-19
+
+### Added
+
+- The chat search scope can now be set to several documents at once (e.g. 2-3 studies), not just one or all. "All Documents in the Register" still clears the selection.
+
+### Fixed
+
+- Ingesting a PDF whose extracted text contains NUL (`\x00`) bytes no longer fails with a Postgres `invalid byte sequence for encoding "UTF8"` error; the bytes are stripped from page text and outline titles during parsing.
+
 ## [0.10.3] - 2026-11-17
 
 ### Added
 
 - Python 3.13 and 3.14 are tested in CI (unit tests and lint pass on both) and listed in the package classifiers.
 - `docsmind version` and `docsmind --version`; the version is read from the installed package, so `pyproject.toml` is its only source. FastAPI reports it too.
-
 - Tests are split into `tests/unit`, `tests/integration` (real Postgres via Docker) and `tests/e2e` (real CLI and server).
 
 ### Changed
@@ -27,8 +36,6 @@ All notable changes to this project will be documented in this file.
 
 - Uploading a document that is already ingested crashed with a server error instead of returning the 409 "already exists" response.
 - Import-order lint errors in `agent/agent.py` that failed the CI lint step.
-
-
 
 ## [0.10.2] - 2026-11-16
 
