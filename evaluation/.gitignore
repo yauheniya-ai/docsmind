@@ -1,0 +1,17 @@
+# data/ and output/ are tracked on purpose: they are the public inputs and results.
+# For large files consider Git LFS.
+
+# Local logs and secrets
+logs/
+.env
+*.token
+.claude/
+
+# Unblinded copies of result tables (private until you decide to publish)
+unblinded/
+
+# Local environments and OS files
+.venv/
+.DS_Store
+__pycache__/
+*.pyc
