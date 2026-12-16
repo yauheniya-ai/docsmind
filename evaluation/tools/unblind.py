@@ -30,10 +30,11 @@ def main() -> None:
     a = ap.parse_args()
 
     mapping = {}
-    for r in csv.DictReader(open(a.key_csv)):
-        mapping[r["arch_code"]] = r["architecture"]
-        mapping[r["model_code"]] = r["model"]
-        mapping[r["run_id"]] = f'{r["architecture"]}/{r["model"]}/run{int(r["run_index"]):02d}'
+    with open(a.key_csv, newline="") as f:
+        for r in csv.DictReader(f):
+            mapping[r["arch_code"]] = r["architecture"]
+            mapping[r["model_code"]] = r["model"]
+            mapping[r["run_id"]] = f'{r["architecture"]}/{r["model"]}/run{int(r["run_index"]):02d}'
 
     def sub(text: str, latex: bool = False) -> str:
         def repl(m):

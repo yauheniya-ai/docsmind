@@ -79,7 +79,10 @@ def main() -> None:
     sheet = int(a.sheet) if a.sheet.isdigit() else a.sheet
     cols = [c.strip() for c in a.columns.split(",")] if a.columns else None
 
-    rows = list(csv.DictReader(open(key))) if key.exists() else []
+    rows = []
+    if key.exists():
+        with key.open(newline="") as f:
+            rows = list(csv.DictReader(f))
     arch_codes = {r["architecture"]: r["arch_code"] for r in rows}
     model_codes = {r["model"]: r["model_code"] for r in rows}
     seen = {(r["architecture"], r["model"], r["source_file"], r["source_sha256"]) for r in rows}
