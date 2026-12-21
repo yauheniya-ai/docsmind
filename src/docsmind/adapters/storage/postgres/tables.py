@@ -25,6 +25,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
@@ -136,6 +137,19 @@ if Vector is not None:
     _chunks_columns.insert(6, Column("embedding", Vector(), nullable=True))
 
 chunks = Table("chunks", metadata, *_chunks_columns)
+
+# Added in migration 0009 — one embedding per chunk AND model (any number of models, any size). `chunks.embedding`
+# is the legacy single-model column: kept, no longer written.
+_chunk_embedding_columns = [
+    Column("chunk_id", UUID(as_uuid=True), ForeignKey("chunks.id", ondelete="CASCADE"), primary_key=True),
+    Column("model", Text, primary_key=True),
+    Column("dims", Integer, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+]
+if Vector is not None:
+    _chunk_embedding_columns.insert(3, Column("embedding", Vector(), nullable=False))
+
+chunk_embeddings = Table("chunk_embeddings", metadata, *_chunk_embedding_columns)
 
 # Added in migration 0004 — chat history and the harness's long-lived memory.
 conversations = Table(

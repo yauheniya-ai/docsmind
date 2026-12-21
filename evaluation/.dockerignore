@@ -1,4 +1,0 @@
-# The build only needs the dependency files; keep data and repos out of the build context.
-*
-!pyproject.toml
-!uv.lock

@@ -1,5 +1,8 @@
 data/
+# The gold standard quotes PCI SSC text: local only until PCI SSC has answered the permission request.
+evaluation/tools/build_pci_gold.py
 notes/
+study/
 
 # --- Python ---
 __pycache__/

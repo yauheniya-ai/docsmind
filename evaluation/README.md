@@ -1,101 +1,102 @@
-# Evaluation package
+# Evaluation
 
-Evaluation of agentic architectures for extracting changes between versioned
-documents. Every architecture is run with several language models, two runs per combination.
-The evaluation treats everything as a **black box**: it sees only the Excel outputs, the gold
-standard, and the two original document versions. Architectures and models are **blinded**
-and appear only as random codes. An LLM judge (Claude Code, in a Docker sandbox) matches
-predictions to the gold standard; all statistics are computed by scripts from the saved
-judgments.
+Evaluation of agentic architectures for change analysis between versioned compliance documents.
+One document pair, **PCI DSS v4.0 → v4.0.1** (three-column PDFs of about 350 pages each), one gold
+standard, and a deterministic scorer. There is no LLM judge: the gold lists every clause, so every
+metric is computed by code and costs nothing beyond the runs themselves.
 
-## Design
-Architectures x models x 2 runs. Currently <N> architectures and <M> models (a further
-open-weights model and a further architecture are planned). Marginal results per architecture
-and per model use complete cells only; incomplete cells are listed in `output/INVENTORY.md`.
+## Pipeline
 
-## Repository layout
 ```
-README.md              this file
-CLAUDE.md              evaluation protocol and rules given to the judge
-settings.json          tool permissions for the judge
-PROGRESS_template.md   resumable checklist for unattended runs
-run_evaluation.sh      unattended runner with automatic resume
-Dockerfile             sandbox image (Python + Claude Code)
-run_docker.sh          sandbox launcher (Docker Desktop, macOS)
-pyproject.toml         Python dependencies (managed with uv)
-uv.lock                exact dependency versions (create with `uv lock`, commit it)
-scripts/               reviewed analysis code (metrics, plots)
-tools/                 host-side helpers: blind.py (blinding), unblind.py (after the run)
-data/
-  source_docs/         both versions of every document (public)
-  gold/                gold standard
-  results/<arch>/<model>/<run>.xlsx   blinded runs (random codes)
-output/                judgments, tables, figures, results summary (the published results)
-```
-Architecture code is not part of this package. Only the architecture released with the
-paper is published separately: <link>.
-
-## Quick start
-```bash
-uv lock                   # once, on the host (brew install uv): pins dependencies
-./run_docker.sh build     # once
-./run_docker.sh login     # once: /login, finish SSO in the browser, paste the code, /exit
-./run_docker.sh start     # unattended run in the background
-./run_docker.sh logs      # follow progress
+PCI-DSS-v4_0.pdf + PCI-DSS-v4_0_1.pdf (downloaded from PCI SSC, not in the repo)
+        │
+        ├─ architectures (Code/diffra backends, Code/docsmind)  →  change table per run
+        │       chunk_align · single_pass · parallel_agents · column_pipeline · chain_of_agents · docsmind
+        │
+        ▼
+eval-harness (Code/diffra/eval-harness)   DuckDB store: runs, table_rows, cost, tokens, time
+        │
+        ▼
+eval-harness score … --gold-standard evaluation/data/PCI_DSS_v4.0_to_v4.0.1_GoldStandard.xlsx
 ```
 
-## Blinding
-Raw exports contain real architecture and model names, so they and the key stay **outside**
-this folder (for example `~/docsmind-private/`). The Docker container mounts only this folder.
-Raw layout: one folder per architecture, one subfolder per model, the Excel runs inside.
-```
-~/docsmind-private/raw/<architecture>/<model>/run1.xlsx, run2.xlsx
-```
-```bash
-uv run python tools/blind.py ~/docsmind-private/raw ~/docsmind-private/blinding_key.csv \
-    --columns doc_pair,clause_ref,change_type,old_text,new_text,summary
-```
-This writes `data/results/<arch_code>/<model_code>/<run_id>.xlsx` with random codes
-(`a_xxxx`, `m_xxxx`, `r_xxxxxx`), normalized column order and no original file metadata, and
-records the mapping in the private key. A model keeps the same code in every architecture.
-Re-running only processes new files. The judge is told never to infer identities, but output
-style can still hint at an architecture or model, so describe the design as "blinded to
-architecture and model labels", not as fully blind.
+`eval-harness run` stores each run's rows; `eval-harness score` compares them with the gold (see
+[`Code/diffra/eval-harness/harness/scoring.py`](../../diffra/eval-harness/harness/scoring.py)).
 
-After the run, `uv run python tools/unblind.py ~/docsmind-private/blinding_key.csv` writes
-tables with real names to `unblinded/`. Publish the key with the final release, together with
-the exact model identifiers, versions, dates and decoding settings.
+## Gold standard
 
-## Extending the study
-- **New architecture:** put its raw exports in `raw/<new_architecture>/<model>/` for every
-  model, then run `blind.py` and `./run_docker.sh start`.
-- **New model:** put its raw exports in `raw/<architecture>/<new_model>/` for every
-  architecture, then run `blind.py` and `./run_docker.sh start`.
+File: `data/PCI_DSS_v4.0_to_v4.0.1_GoldStandard.xlsx` (sheet `GoldStandard`, 386 rows). **Local only, not in the repository**: the descriptions quote PCI SSC text, so the file and `tools/build_pci_gold.py` (which holds the same text) stay untracked until PCI SSC has answered our permission request. It was derived from PCI DSS v4.0 and v4.0.1 and the PCI SSC Summary of Changes; those PDFs are PCI SSC documents and are **not** redistributed here (download them from pcisecuritystandards.org). It lists
+**every clause** of the document pair, so unchanged clauses are rows too and false positives are measurable.
 
-Judging is cached per (prediction, gold change) pair, so only new content is judged and
-identical predictions always get identical verdicts. All tables, figures and significance
-tests are recomputed over everything, and a small anchor set is re-judged to check for judge
-drift. If a gold entry is corrected, only the affected pairs are re-judged. Commit the
-updated `output/`.
+| Column | Meaning |
+|---|---|
+| Clause (Current) / (Previous) | Clause key in v4.0.1 / v4.0. They differ only for the relocated row (A3.3.1.2 → A3.3.1.1). Introductory sections are `Section N – Title` (Sections 1 to 14; Section 15 is the requirements and appendices below), overviews `Requirement N – General`, appendices `Appendix A1`, `Appendix B`, … |
+| Nature of Change | One of `Modified`, `Editorial`, `Relocated`, `Unchanged` (the pair has no `New` or `Removed` clauses). Judged from the text: a change in wording only (terminology, grammar, cross-reference, alignment) is `Editorial`, also in requirement text. |
+| Description of Change | What changed, with the old and new wording quoted. |
+| Compliance Requirement Delta | The **delta** only: what an assessed entity must now do differently, or what is now only recommended. `No change` when no obligation or recommendation changed. Empty for `Unchanged` rows. |
+| Binding Delta | The binding class of the content that carries that delta: `Normative` (requirement, testing procedure, Applicability Note, Customized Approach Objective), `Recommended` (Good Practice), `Informative` (Purpose, Definitions, Examples, Further Information, Overview, explanatory appendices), `Unchanged`. If the class itself shifted, the strongest side is used and the shift is spelled out in the delta text. |
+| Source | `changelog` (listed in the PCI SSC Summary of Changes) or `text_analysis` (found by comparing the two documents; the Summary says it does not detail all revisions). |
+| Notes | Provenance and open points. `[VERIFY]` marks a row still awaiting review (highlighted orange). |
 
-## Outputs
-- `output/cache/pair_verdicts.jsonl`: every LLM verdict with rationale (the audit trail)
-- `output/judgments/`: per-run assignments derived from the cache
-- `output/tables/`: results as `.xlsx`, `.csv`, `.tex` (architecture effect, model effect,
-  robustness across models, interaction, per-cell results)
-- `output/figures/`: figures as PDF and PNG
-- `output/RESULTS_SUMMARY.md`: what the authors use to write the paper
-- `output/judge_environment.txt`: Claude Code and library versions of each run
+Rules that the build enforces:
+- **Editorial and Relocated rows never carry a delta**: Compliance `No change`, Binding `Unchanged`. An editorial change cannot be normative (client requirement).
+- Nature, Compliance Requirement Delta and Binding Delta are judged separately. A `Modified` row can be `Informative` with `No change` (new explanatory content only).
 
-## Reproducibility
-- The LLM judging step is not fully deterministic, so all judgments are published.
-- Given the saved judgments, every number is recomputed deterministically by the scripts in
-  `scripts/`, without any LLM.
-- Judge validity: a human-labeled sample (`output/validation/`) is reported in the paper.
+Counts: Modified 57, Editorial 47, Relocated 1, Unchanged 281; 54 rows from the changelog, 332 from text analysis.
 
-## Sandbox and security
-The judge runs in a container with the project mounted read-only. Only `output/` and `logs/`
-are writable. The container drops all Linux capabilities, runs as a non-root user, and has
-no Docker socket or host credentials. Review generated files before executing them on the
-host.
+### How the gold is built and checked
 
+| Tool (`tools/`) | Purpose |
+|---|---|
+| `pci_clause_diff.py` | Segments both PDFs into clauses (three columns, overviews, Appendix A–G) and diffs them word by word. |
+| `verify_text_changes.py` | Checks every word-level change against the whole document text. A change is an ARTIFACT when the old wording still occurs in v4.0.1 (or the new wording already in v4.0): the text is unchanged and the segmentation moved it across a page break or into a neighbouring clause. |
+| `build_pci_gold.py` | Assembles the gold from the original changelog gold, the reviewed text-analysis candidates (internal working file `data/PCI_text_analysis_candidates_v2.xlsx` in the repo root) and the diff. All hand judgements (`DELTA`, `DESC`, the artifact set) are in this file. |
+
+Run `python -I tools/build_pci_gold.py` to rebuild (inputs: the two PDFs and the internal working files in the repo's `data/`; output: `evaluation/data/`). **Do not edit the xlsx by hand**: the next
+rebuild overwrites it. Change the script, rebuild, and mark decided rows by removing `[VERIFY]`.
+
+Known limits: Unchanged rows rest on the clause segmentation (spot-checked, not exhaustively verified
+against page images); Appendix G glossary
+changes beyond the four listed in the changelog are only recorded in the sheet `Glossary review`.
+
+## Metrics
+
+Per run, from `eval-harness score`. A predicted row is matched to a gold row by clause key (clause_current,
+then clause_previous; `4.2.1. Title` → `4.2.1`).
+
+| Predicted row | Status |
+|---|---|
+| matched to a changed gold row (first time) | **TP** |
+| matched to a gold row listed `Unchanged` | **overcall** (false positive) |
+| no gold row with that key | **unmatched** (false positive: invented or wrongly keyed) |
+| matched again to an already found gold row | duplicate (reported, not a false positive) |
+| changed gold row without a TP | **FN** |
+
+- **Detection:** precision, recall, F1 over TP, FP (overcall + unmatched), FN.
+- **Nature accuracy:** predicted Nature equals gold Nature, on TP.
+- **Compliance delta accuracy:** a compliance requirement delta is present exactly when the gold has one, on TP.
+- **Binding accuracy:** predicted Binding equals the gold Binding Delta, on TP.
+- **Normative-change recall (headline binding metric):** of the gold rows whose Binding Delta is `Normative`, the share that was found **and** labelled `normative`.
+- **Consistency:** number of predicted editorial or relocated rows that carry a `normative` binding (must be 0).
+
+Also reported per run, from the harness store: cost, tokens, elapsed time.
+
+## Statistics
+
+One document pair means no significance claims across documents. Report, per architecture, the mean and the
+range over the repeated runs (seven per architecture in the current design), with each run listed. Do not
+report p-values or confidence intervals for differences between architectures from this pair; say so.
+
+## Where things run
+
+- **Architectures:** the diffra backends run in Docker (`docker compose up -d` in `Code/diffra`); `eval-harness run` calls them over HTTP. docsmind runs as in production.
+- **Scoring and gold tools:** plain Python on the host (`uv run eval-harness score …`, `tools/*.py`). They need no container, no network and no API key.
+
+The earlier plan (LLM judge in a Docker sandbox, blinded architecture and model codes, a second NIST gold, a
+judge-validation sample) is dropped, and its files are deleted: the scorer is deterministic and the gold is
+complete. A container for the scoring step can be added if you want an isolated, pinned environment.
+
+## Open items
+
+- Load docsmind exports (columns Current clause (A) … Binding) into the harness store so they are scored like the other architectures.
+- Update the study chapters (dataset, gold, metrics) to PCI DSS and the new metrics. The clause normalisation in `05_experimental_setup.tex` (exactly three numeric parts) does not fit PCI keys such as `A3.3.1.1` or `Requirement 3 – General`.

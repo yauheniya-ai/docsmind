@@ -57,7 +57,7 @@ class DocsmindConfig(BaseSettings):
     # Change Analyzer's versions check and changelog matching. Falls back to `llm_model` when unset.
     agent_fast_model: str | None = None
     # --- agent (the Mind) ---
-    agent_max_steps: int = 8  # tool-loop iterations per turn (executor)
+    agent_max_steps: int = 20  # tool-loop iterations per turn (executor)
     agent_max_output_tokens: int = 2048
     agent_max_parallel_tools: int = 4
     agent_tool_timeout_s: float = 60.0

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.5] - 2026-12-21
+
+### Changed
+
+- The change analyzer prompts now define Compliance requirement and Binding as deltas: what changed in the obligation between the versions, and the binding of that delta (judged from the compliance requirement), not of the whole clause. Editorial and relocated rows are always "No change" and "unchanged".
+- Embeddings are stored per chunk **and model** (new table `chunk_embeddings`, migration 0009), so another embedding model, of any size, is added next to the existing ones instead of replacing them. Existing embeddings are copied over; `chunks.embedding` is kept but no longer written. Search and `docsmind embed` use the model in `DOCSMIND_EMBEDDING_MODEL` (with `DOCSMIND_EMBEDDING_DIMENSIONS` as its size). Each model needs its own partial HNSW index for fast search (see the migration); without one the search still works, just slower. Indexes exist for `text-embedding-3-large` (3072) and `qwen-3-vl-embedding-2b-sovereign` (2048).
+
 ## [0.10.4] - 2026-11-19
 
 ### Added

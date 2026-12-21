@@ -21,6 +21,9 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 
 from docsmind.adapters.storage.postgres.engine import get_sessionmaker
 from docsmind.adapters.storage.postgres.tables import (
+    chunk_embeddings as chunk_embeddings_table,
+)
+from docsmind.adapters.storage.postgres.tables import (
     chunks as chunks_table,
 )
 from docsmind.adapters.storage.postgres.tables import (
@@ -193,11 +196,7 @@ class PostgresRepository:
     async def upsert_chunks(self, chunks: list[Chunk], embeddings: list[list[float]]) -> None:
         async with self._sessionmaker() as session:
             for chunk, embedding in zip(chunks, embeddings, strict=True):
-                await session.execute(
-                    chunks_table.update()
-                    .where(chunks_table.c.id == chunk.id)
-                    .values(embedding=embedding, embedding_model=chunk.embedding_model)
-                )
+                await self._put_embedding(session, chunk.id, chunk.embedding_model or self.config.embedding_model, embedding)
             await session.commit()
 
     async def hybrid_search(
@@ -363,7 +362,7 @@ class PostgresRepository:
             WHERE c.version_id = v.id AND c.content <> '') AS chunks_total,
           (SELECT count(*) FROM chunks c
             WHERE c.version_id = v.id AND c.content <> ''
-              AND c.embedding IS NOT NULL AND c.embedding_model = :model) AS chunks_embedded,
+              AND EXISTS (SELECT 1 FROM chunk_embeddings e WHERE e.chunk_id = c.id AND e.model = :model)) AS chunks_embedded,
           (SELECT count(*) FROM images i WHERE i.version_id = v.id) AS images_total,
           (SELECT count(*) FROM images i
             WHERE i.version_id = v.id AND i.caption IS NOT NULL) AS images_captioned
@@ -388,7 +387,7 @@ class PostgresRepository:
         SELECT c.id, c.content
         FROM chunks c
         WHERE c.content <> ''
-          AND (c.embedding IS NULL OR c.embedding_model IS DISTINCT FROM :model)
+          AND NOT EXISTS (SELECT 1 FROM chunk_embeddings e WHERE e.chunk_id = c.id AND e.model = :model)
           AND (CAST(:filter_versions AS boolean) IS FALSE OR c.version_id = ANY(:version_ids))
           AND (CAST(:after AS uuid) IS NULL OR c.id > CAST(:after AS uuid))
         ORDER BY c.id
@@ -423,23 +422,38 @@ class PostgresRepository:
             )
             return [dict(row) for row in result.mappings().all()]
 
+    @staticmethod
+    async def _put_embedding(session, chunk_id: UUID, model: str, vector: list[float]) -> None:
+        """Store (or refresh) the embedding of `chunk_id` from `model`. Other models' embeddings are left alone."""
+        await session.execute(
+            text(
+                "INSERT INTO chunk_embeddings (chunk_id, model, dims, embedding) "
+                "VALUES (:chunk_id, :model, :dims, CAST(:embedding AS vector)) "
+                "ON CONFLICT (chunk_id, model) DO UPDATE "
+                "SET dims = EXCLUDED.dims, embedding = EXCLUDED.embedding, created_at = now()"
+            ),
+            {
+                "chunk_id": chunk_id,
+                "model": model,
+                "dims": len(vector),
+                "embedding": "[" + ",".join(f"{x:.7g}" for x in vector) + "]",
+            },
+        )
+
     async def save_embeddings(self, items: list[tuple[UUID, list[float]]], model: str) -> None:
+        """Add the embeddings of `model` next to those already stored (one row per chunk and model)."""
         if not items:
             return
-        stmt = (
-            chunks_table.update()
-            .where(chunks_table.c.id == bindparam("b_id"))
-            .values(embedding=bindparam("b_embedding"), embedding_model=bindparam("b_model"))
-        )
         async with self._sessionmaker() as session:
-            await session.execute(
-                stmt, [{"b_id": cid, "b_embedding": vec, "b_model": model} for cid, vec in items]
-            )
+            for cid, vec in items:
+                await self._put_embedding(session, cid, model, vec)
             await session.commit()
 
     async def count_embedded(self, model: str, version_ids: list[UUID] | None = None) -> int:
-        stmt = select(func.count()).select_from(chunks_table).where(
-            chunks_table.c.embedding.is_not(None), chunks_table.c.embedding_model == model
+        stmt = (
+            select(func.count())
+            .select_from(chunk_embeddings_table.join(chunks_table, chunks_table.c.id == chunk_embeddings_table.c.chunk_id))
+            .where(chunk_embeddings_table.c.model == model)
         )
         if version_ids is not None:
             stmt = stmt.where(chunks_table.c.version_id.in_(version_ids))
@@ -456,21 +470,22 @@ class PostgresRepository:
     ) -> list[dict]:
         """Nearest chunks by cosine distance, same row shape as `keyword_search`.
 
-        Queries `embedding::halfvec(N)` because that is what the HNSW index is
-        built on (migration 0001) — pgvector indexes cap at 2000 dimensions
-        for `vector` but 4000 for `halfvec`.
+        Searches the embeddings of one model (`model`, default the configured one) in `chunk_embeddings`.
+        Queries `embedding::halfvec(N)` because that is what the partial HNSW indexes are built on
+        (migration 0009) — pgvector indexes cap at 2000 dimensions for `vector` but 4000 for `halfvec`.
         """
         dims = int(self.config.embedding_dimensions)
+        model = model or self.config.embedding_model
         literal = "[" + ",".join(f"{x:.7g}" for x in embedding) + "]"
         sql = text(
             f"""
             SELECT c.id AS chunk_id, c.version_id, c.page_start, c.page_end, c.content, c.chunk_type,
-                   (c.embedding::halfvec({dims}) <=> CAST(:q AS halfvec({dims}))) AS distance
-            FROM chunks c
-            WHERE c.embedding IS NOT NULL
-              AND (CAST(:model AS text) IS NULL OR c.embedding_model = CAST(:model AS text))
+                   (e.embedding::halfvec({dims}) <=> CAST(:q AS halfvec({dims}))) AS distance
+            FROM chunk_embeddings e
+            JOIN chunks c ON c.id = e.chunk_id
+            WHERE e.model = :model AND e.dims = :dims
               AND (CAST(:filter_versions AS boolean) IS FALSE OR c.version_id = ANY(:version_ids))
-            ORDER BY c.embedding::halfvec({dims}) <=> CAST(:q AS halfvec({dims}))
+            ORDER BY e.embedding::halfvec({dims}) <=> CAST(:q AS halfvec({dims}))
             LIMIT :limit
             """
         ).bindparams(bindparam("version_ids", type_=ARRAY(PGUUID(as_uuid=True))))
@@ -480,6 +495,7 @@ class PostgresRepository:
                 {
                     "q": literal,
                     "model": model,
+                    "dims": dims,
                     "filter_versions": version_ids is not None,
                     "version_ids": version_ids or [],
                     "limit": limit,
@@ -524,6 +540,11 @@ class PostgresRepository:
                 .values(caption=caption, caption_model=model, captioned_at=func.now())
             )
             if caption:
+                image_chunks = select(chunks_table.c.id).where(
+                    chunks_table.c.image_id == image_id, chunks_table.c.chunk_type == "image"
+                )
+                # the content changed, so embeddings of the old content (any model) no longer describe it
+                await session.execute(delete(chunk_embeddings_table).where(chunk_embeddings_table.c.chunk_id.in_(image_chunks)))
                 await session.execute(
                     chunks_table.update()
                     .where(chunks_table.c.image_id == image_id, chunks_table.c.chunk_type == "image")
@@ -730,9 +751,16 @@ class PostgresRepository:
                     chunks_table.c.image_id,
                     chunks_table.c.page_start,
                     chunks_table.c.page_end,
-                    chunks_table.c.embedding_model,
+                    chunk_embeddings_table.c.model.label("embedding_model"),
                     # pgvector's text form ("[0.1,0.2,...]") is valid JSON.
-                    cast(chunks_table.c.embedding, Text).label("embedding_text"),
+                    cast(chunk_embeddings_table.c.embedding, Text).label("embedding_text"),
+                )
+                .select_from(
+                    chunks_table.outerjoin(
+                        chunk_embeddings_table,
+                        (chunk_embeddings_table.c.chunk_id == chunks_table.c.id)
+                        & (chunk_embeddings_table.c.model == self.config.embedding_model),
+                    )
                 )
                 .where(chunks_table.c.version_id == version_id)
                 .order_by(chunks_table.c.page_start)
@@ -755,10 +783,16 @@ class PostgresRepository:
             return rows
 
     async def get_chunk_embedding(self, version_id: UUID, chunk_id: UUID) -> list[float] | None:
-        """The full embedding vector of one chunk, or None if it has none."""
+        """The full embedding vector of one chunk from the configured model, or None if it has none."""
         async with self._sessionmaker() as session:
-            stmt = select(cast(chunks_table.c.embedding, Text)).where(
-                chunks_table.c.version_id == version_id, chunks_table.c.id == chunk_id
+            stmt = (
+                select(cast(chunk_embeddings_table.c.embedding, Text))
+                .select_from(chunk_embeddings_table.join(chunks_table, chunks_table.c.id == chunk_embeddings_table.c.chunk_id))
+                .where(
+                    chunks_table.c.version_id == version_id,
+                    chunks_table.c.id == chunk_id,
+                    chunk_embeddings_table.c.model == self.config.embedding_model,
+                )
             )
             raw = (await session.execute(stmt)).scalar_one_or_none()
             return None if raw is None else json.loads(raw)
