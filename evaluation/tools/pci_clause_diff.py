@@ -44,12 +44,12 @@ def column(x0: float) -> str:
     return "req" if x0 < X_TEST else "test" if x0 < X_GUIDE else "guid"
 
 
-def segment(path: str) -> "OrderedDict[str, dict[str, list[str]]]":
+def segment(path: str) -> OrderedDict[str, dict[str, list[str]]]:
     doc = pymupdf.open(path)
     out: OrderedDict[str, dict[str, list[str]]] = OrderedDict()
     current: str | None = None
     for page in doc:
-        if out and "12.10.7" in out and re.search(r"^Appendix A\s*$", page.get_text(), re.M):
+        if out and "12.10.7" in out and re.search(r"^Appendix A\s*$", page.get_text(), re.MULTILINE):
             break  # main requirements end here; appendices are compared separately
         if page.rect.width < page.rect.height:  # portrait pages: front matter
             continue
@@ -178,7 +178,7 @@ def appendix_ranges(path: str) -> dict[str, tuple[int, int]]:
     return out
 
 
-def segment_appendix_a(path: str, p0: int, p1: int) -> "OrderedDict[str, dict[str, list[str]]]":
+def segment_appendix_a(path: str, p0: int, p1: int) -> OrderedDict[str, dict[str, list[str]]]:
     """Same three-column segmentation as the main requirements, for A1/A2/A3 (column x differs by page)."""
     doc = pymupdf.open(path)
     out: OrderedDict[str, dict[str, list[str]]] = OrderedDict()
@@ -201,7 +201,7 @@ def segment_appendix_a(path: str, p0: int, p1: int) -> "OrderedDict[str, dict[st
         lines.sort()
         xt = xt if xt is not None else 298
         tcut, gcut = xt - 6, xt + 205
-        col = lambda x: "req" if x < tcut else "test" if x < gcut else "guid"
+        col = lambda x, t=tcut, g=gcut: "req" if x < t else "test" if x < g else "guid"
         headers = [y for y, x, t in lines if col(x) == "req" and t == "Defined Approach Requirements"]
         starts = []
         for y, x, t in lines:
@@ -242,7 +242,7 @@ def prose(path: str, p0: int, p1: int) -> str:
 def glossary(path: str, p0: int, p1: int) -> dict[str, str]:
     """Appendix G: term (bold, left) to definition (right column)."""
     doc = pymupdf.open(path)
-    terms: "OrderedDict[str, list[str]]" = OrderedDict()
+    terms: OrderedDict[str, list[str]] = OrderedDict()
     cur_term, pending = None, []
     for pn in range(p0, p1):
         items = []
