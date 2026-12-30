@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { PanelLeftOpen } from "lucide-react"
+import { BrainCircuit, PanelLeftOpen } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Sidebar } from "./Sidebar"
 import { MobileNav } from "./MobileNav"
@@ -44,9 +44,10 @@ export function Shell({ children }: { children: ReactNode }) {
             onClick={() => setCollapsed(false)}
             aria-label="Expand sidebar"
             title="Expand sidebar"
-            className="absolute left-3 top-3 z-20 hidden h-9 w-9 items-center justify-center rounded-lg border border-border/60 bg-background/90 text-muted-foreground shadow-sm backdrop-blur transition-colors hover:text-foreground md:flex"
+            className="group absolute left-3 top-3 z-20 hidden h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-background hover:text-foreground hover:ring-1 hover:ring-border/60 focus-visible:bg-background focus-visible:text-foreground focus-visible:ring-1 focus-visible:ring-border/60 md:flex"
           >
-            <PanelLeftOpen className="h-5 w-5" />
+            <BrainCircuit className="h-5 w-5 group-hover:hidden group-focus-visible:hidden" strokeWidth={2.5} />
+            <PanelLeftOpen className="hidden h-5 w-5 group-hover:block group-focus-visible:block" />
           </button>
         )}
         <div className="flex-1 overflow-y-auto w-full h-full">{children}</div>

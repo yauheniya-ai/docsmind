@@ -103,13 +103,20 @@ function describeTool(tool: ToolItem, catalog: CatalogEntry[]): { icon: LucideIc
     case "write_report":
       return { icon: FileText, label: running ? "Writing the report" : "Wrote the report" }
     case "get_table":
-    case "get_row":
       return { icon: Table2, label: running ? "Reading the table" : "Read the table" }
+    case "get_row":
+      return { icon: Table2, label: `${running ? "Reading" : "Read"} row ${str(a.row)}` }
+    case "verify_row":
+      return {
+        icon: ShieldCheck,
+        label: `${running ? "Verifying" : "Checked"} ${str(a.row)} · ${str(a.clause)}`,
+      }
     case "add_row":
+      return { icon: Table2, label: running ? "Adding a row" : "Added a row" }
     case "update_row":
     case "archive_row":
     case "restore_row":
-      return { icon: Table2, label: running ? "Editing the table" : "Edited the table" }
+      return { icon: Table2, label: `${running ? "Editing" : "Edited"} row ${str(a.row)}` }
     case "export_excel":
     case "create_file":
       return { icon: FileSpreadsheet, label: running ? "Writing the file" : "Wrote the file" }
@@ -195,7 +202,7 @@ function summarize(turn: Turn): string {
     if (item.kind === "tool") tools += 1
     if (item.kind === "subagent") {
       subagents += 1
-      tools += item.items.length
+      tools += item.items.filter((t) => t.name !== "verify_row").length
     }
   }
   const parts: string[] = []

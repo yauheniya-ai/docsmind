@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import logging
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -15,6 +16,8 @@ from docsmind.agent.tools.base import Tool, ToolContext, ToolOutput
 from docsmind.agent.tools.web import fetch_bytes
 from docsmind.config import DocsmindConfig
 from docsmind.domain.errors import ToolInputError
+
+log = logging.getLogger(__name__)
 
 MAX_VISION_PAGES = 2
 MAX_TABLE_ROWS = 5_000  # rows read per sheet
@@ -72,12 +75,17 @@ class PageVisionTool(Tool):
             raise ToolInputError(f"The original file of {doc.handle} is not available.")
         pdf = await _read_blob(uri, ctx.config)
         images = await asyncio.to_thread(_render_pages, pdf, pages, ctx.config.change_vision_dpi)
-        text = await ctx.vision.read(
-            images,
-            question=args.question,
-            mime_type="image/png",
-            max_tokens=ctx.config.change_vision_max_output_tokens,
-        )
+        try:
+            text = await ctx.vision.read(
+                images,
+                question=args.question,
+                mime_type="image/png",
+                max_tokens=ctx.config.change_vision_max_output_tokens,
+            )
+        except Exception as exc:
+            model = ctx.config.resolved_vision_model
+            log.warning("page_vision with %s failed", model, exc_info=True)
+            raise ToolInputError(f"{_vision_failure(exc, model)} Work from the extracted text.") from exc
         if not text:
             return ToolOutput("The vision model returned nothing for those pages.", summary="no text")
         ctx.vision_log.append(text)
@@ -86,6 +94,20 @@ class PageVisionTool(Tool):
             f"Read from the image of {doc.handle} p.{span} (vision model; check it against the text):\n{text}",
             summary=f"{doc.handle} p.{span}",
         )
+
+
+def _vision_failure(exc: Exception, model: str) -> str:
+    """Why a vision call failed, in one line: the HTTP status and the provider's own message."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        return f"The vision model {model} could not be reached ({type(exc).__name__})."
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        body = body.get("error", body)  # Anthropic nests the message one level deeper than OpenAI
+    message = body.get("message") or body.get("detail") if isinstance(body, dict) else None
+    what = "rejected the image" if status == 400 else "failed"
+    reason = f": {' '.join(str(message).split())[:200].rstrip('.')}" if message else ""
+    return f"The vision model {model} {what} ({status}){reason}."
 
 
 async def _read_blob(uri: str, config: DocsmindConfig) -> bytes:

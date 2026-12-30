@@ -59,6 +59,10 @@ async def test_the_same_pair_is_not_scanned_again_and_costs_no_model_call(agent,
     assert "already analyzed on" in opening and "do not redo anything" in opening
     assert "Not scanned again" in _tool_results(llm, before + 1) and "internal first pass" in _tool_results(llm, before + 1)
 
+    llm.queue("agent", tool_use(("grep", {"text": "invoice"})), text("The row holds."))
+    third = await chat.compare(repo.v2, repo.v1, notes="Check row R1 against the text")
+    assert "CHECKED" in third.message and "ALREADY ANALYZED" not in third.message and "The row holds." in third.message
+
 
 async def test_the_pair_is_found_when_given_the_other_way_round(agent, llm, changes):
     repo = VersionsRepo()

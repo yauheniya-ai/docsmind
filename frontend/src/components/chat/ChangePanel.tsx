@@ -439,6 +439,7 @@ function ArchiveView({ analysisId, onRestored }: { analysisId: string; onRestore
         <li key={row.id} className="flex items-start gap-3 px-4 py-3 text-sm">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
+              <span className="text-xs tabular-nums text-muted-foreground">{row.ordinal + 1}</span>
               <NatureBadge nature={row.nature} />
               <span className="line-clamp-1 text-foreground">{row.current_clause || row.previous_clause}</span>
             </div>
@@ -809,6 +810,9 @@ export function ChangePanel({
           <table className="w-full table-fixed border-collapse text-left text-sm">
             <thead className="sticky top-0 z-10 bg-background text-[11px] uppercase tracking-wider text-muted-foreground">
               <tr className="border-b border-border/60">
+                <th className="w-10 py-2 pr-1 pl-2 text-right font-semibold" title="Row number: row 9 is R9 in the chat">
+                  #
+                </th>
                 <th className="w-9 px-2 py-2" aria-label="Verified" />
                 <th className="w-24 px-2 py-2 font-semibold">Nature</th>
                 <th className="w-[26%] px-2 py-2 font-semibold">Clause</th>
@@ -831,6 +835,9 @@ export function ChangePanel({
                       )}
                       onClick={() => setOpen(isOpen ? null : row.id)}
                     >
+                      <td className="py-2 pr-1 pl-2 text-right text-xs tabular-nums text-muted-foreground">
+                        {row.ordinal + 1}
+                      </td>
                       <td className="relative px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         {row.status === "candidate" ? (
                           <Clock className="mx-auto h-4 w-4 text-muted-foreground" aria-label="Pending verification" />
@@ -896,7 +903,7 @@ export function ChangePanel({
                     </tr>
                     {isOpen && (
                       <tr className="border-b border-border/60 bg-secondary/20">
-                        <td colSpan={6} className="px-4 py-3">
+                        <td colSpan={7} className="px-4 py-3">
                           {editable ? (
                             <RowDetails
                               row={row}

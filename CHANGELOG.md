@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.6] - 2026-12-21
+
+### Added
+
+- The change table shows the row number (row 9 is "R9" in the chat), also for deleted rows.
+- While rows are verified, the trace shows one line per row (number and clause) with its result.
+
+### Changed
+
+- A correction of a row that the user asks for is applied by the Change Analyzer, and the edit reports each field before and after.
+- A new section is classified as "new", even when it reuses a passage of another clause; a new row has no previous clause.
+- A request that researched a table without changing it is no longer reported as a reused analysis.
+- Trace lines of the table tools name the row and clause, or how many rows were read, instead of the table id.
+- The status of a change analysis names the rows that are not verified.
+- A collapsed sidebar shows the DocsMind icon, which turns into the expand button on hover or keyboard focus.
+
+### Fixed
+
+- A failed `page_vision` call names the vision model, the HTTP status and the provider's message instead of only "failed".
+- A quoted proof is no longer rejected because the PDF's text has list bullets (stored as font-specific characters) that the model cannot copy.
+- The prompts now state that no part of a document is out of scope of a change analysis, and that a row is only verified when the tools say so.
+
 ## [0.10.5] - 2026-12-21
 
 ### Changed

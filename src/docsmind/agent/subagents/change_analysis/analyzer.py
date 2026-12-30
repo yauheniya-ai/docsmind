@@ -70,6 +70,9 @@ from docsmind.pricing import cost_breakdown, cost_by_tool
 log = logging.getLogger(__name__)
 
 MAX_GAP_CHECKS = 20
+# A request that used only these did no new work (a repeated scan is refused; one that resumes changes the table).
+REUSE_TOOLS = {"check_versions", "scan_documents", "get_table", "get_row"}
+LIST_UNVERIFIED = 30  # the status names the unverified rows up to this many, so none is guessed
 MAX_VERIFY_PER_CALL = 60
 OUTLINE_ENTRIES = 40
 FIRST_PAGE_CHARS = 1_500
@@ -130,6 +133,7 @@ class ChangeAnalyzer:
         self.run_id = uuid4()  # this request, as recorded in the analysis' run history
         self.request = ""
         self._verified_ids: list[str] = []
+        self._tools_called: list[str] = []
         self._rescanned = False  # a scoped or repeated scan was used as a research aid in this request
         self._existing: ChangeAnalysis | None = None  # the analysis as it was when this request started
         self._started = time.monotonic()
@@ -229,6 +233,7 @@ class ChangeAnalyzer:
                 event_tag={"subagent": self.sub_id},
             )
             text, steps = result.text, result.steps
+            self._tools_called = result.tools_called
             if result.exhausted:
                 outcome = "step limit reached"
         except asyncio.CancelledError:
@@ -277,7 +282,8 @@ class ChangeAnalyzer:
             lines.append(
                 f"This pair was already analyzed on {self.analysis.created_at:%Y-%m-%d}. If the request asks to compare "
                 "or analyze it again, do not redo anything: say first that it was analyzed on that date and give the "
-                "counts, then ask what the user wants to do with it. If the request asks for specific work, do that."
+                "counts, then ask what the user wants to do with it. If the request asks for specific work, such as "
+                "correcting a row, do that."
             )
         lines += ["", "<user_request>", self.request or "Compare the two documents.", "</user_request>"]
         return "\n".join(lines)
@@ -342,12 +348,22 @@ class ChangeAnalyzer:
             f"{sum(r.verified for r in active)} verified"
             + (f", {pending} pending verification" if pending else "")
         )
+        open_rows = [row_handle(r) for r in active if not r.verified]
+        if 0 < len(open_rows) <= LIST_UNVERIFIED:
+            counts_text += f" (not verified: {', '.join(open_rows)})"
         before = self._existing
         if before is None:
             line = f"Change analysis {analysis.id}: {counts_text}. The table and the report are open next to the chat."
         else:
             date = f"{before.created_at:%Y-%m-%d}"
-            if analysis.table_revision == before.table_revision and analysis.report == before.report:
+            unchanged = analysis.table_revision == before.table_revision and analysis.report == before.report
+            if unchanged and set(self._tools_called) - REUSE_TOOLS:
+                line = (
+                    f"CHECKED: this pair was analyzed on {date}; this request looked into it and left the table "
+                    f"unchanged. Change analysis {analysis.id}: {counts_text}. The table and the report are open "
+                    "next to the chat."
+                )
+            elif unchanged:
                 line = (
                     f"ALREADY ANALYZED: this pair was analyzed on {date}. That analysis was reused, nothing was "
                     f"recomputed or changed. Change analysis {analysis.id}: {counts_text}. The table and the report "
@@ -916,10 +932,16 @@ class ChangeAnalyzer:
                 if self.env.budget_exhausted:
                     results.append((row, "not checked: the model-call limit of this request is reached"))
                     return
+                # One trace line per row, so a person sees which row is being checked right now.
+                trace = {"id": f"verify-{uuid4().hex[:8]}", "name": "verify_row", "subagent": self.sub_id}
+                label = {"row": row_handle(row), "clause": _short(clause_name(row), 80)}
+                self._emit("tool_start", args=label, **trace)
                 verdict = await verify_row(
                     self.env, row=row, a=a, b=b, changelog_mode=self.changelog_mode, notes=notes, public=public
                 )
-            results.append((row, await self._apply(row, verdict)))
+            outcome = await self._apply(row, verdict)
+            self._emit("tool_end", ok=outcome.startswith("verified"), summary=outcome, **trace)
+            results.append((row, outcome))
             finished += 1
             self._status("verify", f"Verified {finished} of {len(targets)} rows")
 
@@ -1162,6 +1184,10 @@ class ChangeAnalyzer:
                     return row
         raise ToolInputError(f"There is no row '{handle}' in this table. Use get_table to list the rows (R1, R2, ...).")
 
+    async def row_label(self, handle: str) -> str:
+        """The clause of a row, as the trace shows it next to the row's handle."""
+        return _short(clause_name(await self._row_by_handle(handle)), 80)
+
     @staticmethod
     def _row_line(row: ChangeRow) -> str:
         mark = "?" if row.status == "candidate" else ("✓" if row.verified else "·")
@@ -1284,14 +1310,24 @@ class ChangeAnalyzer:
             raise ToolInputError(f"{row_handle(row)} is archived; restore it before editing.")
         merged = row.model_copy(update=fields).checked()
         changed = {k: getattr(merged, k) for k in fields}
-        changed.update(binding=merged.binding, compliance_requirement=merged.compliance_requirement)
+        changed.update(
+            binding=merged.binding,
+            compliance_requirement=merged.compliance_requirement,
+            previous_clause=merged.previous_clause,
+        )
+        edits = [
+            f"{k}: {_short(str(getattr(getattr(row, k), 'value', getattr(row, k))) or '-', 60)} -> "
+            f"{_short(str(getattr(v, 'value', v)) or '-', 60)}"
+            for k, v in changed.items()
+            if v != getattr(row, k)
+        ]
         reset = row.verified and any(getattr(merged, k) != getattr(row, k) for k in CLAIM_FIELDS)
         if reset:
             changed.update(verified=False, proof=[], verification_note="Edited after verification: the proof no longer applies.")
         updated = await self.env.changes.update_row(row.id, **changed)
         if updated is not None:
             self._emit("change_row_update", row=row_to_json(updated))
-        return f"Updated {row_handle(row)}." + (" It was verified before: the verification was cleared, verify it again." if reset else "")
+        return f"Updated {row_handle(row)} ({'; '.join(edits) or 'no field changed'})." + (" It was verified before: the verification was cleared, verify it again." if reset else "")
 
     async def op_archive_row(self, handle: str, reason: str) -> str:
         row = await self._row_by_handle(handle)

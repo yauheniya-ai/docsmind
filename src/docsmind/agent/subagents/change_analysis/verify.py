@@ -45,10 +45,13 @@ _CHARS = str.maketrans(
         "\u00a0": " ", "\u00ad": None, "\u200b": None,
     }
 )  # fmt: skip
+# List bullets: PDF symbol fonts extract them as private-use characters, which a model cannot copy into a quote.
+_CHARS.update(dict.fromkeys(range(0xE000, 0xF900), " "))
+_CHARS.update(dict.fromkeys(map(ord, "\u2022\u2023\u25aa\u25ab\u25cf\u25cb\u25e6\u25a0\u25a1\u00b7"), " "))
 
 
 def squash(text: str) -> str:
-    """Text as compared by the proof checks: case, spacing, quote and dash styles ignored."""
+    """Text as compared by the proof checks: case, spacing, quote and dash styles and list bullets ignored."""
     return " ".join(text.translate(_CHARS).lower().split())
 
 

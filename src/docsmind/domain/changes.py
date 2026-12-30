@@ -158,6 +158,8 @@ class ChangeRow(BaseModel):
         - Only new, modified and removed rows may carry a normative, recommended or optional binding.
         """
         row = self.model_copy(deep=True)
+        if row.nature == Nature.NEW:
+            row.previous_clause = ""  # a new clause has no predecessor
         if row.nature in (Nature.EDITORIAL, Nature.RELOCATED):
             row.binding = Binding.UNCHANGED
             row.compliance_requirement = NO_CHANGE

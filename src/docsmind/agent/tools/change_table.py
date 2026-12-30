@@ -4,6 +4,7 @@ the agent loop puts into `ToolContext.cache["change_analyzer"]`."""
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
@@ -226,7 +227,8 @@ class GetTableTool(Tool):
             offset=args.offset,
             limit=args.limit,
         )
-        return ToolOutput(text, summary=text.split("\n", 1)[0][:90])
+        shown = re.search(r"Showing (\d+ of \d+ \w+ rows)", text)
+        return ToolOutput(text, summary=shown.group(1) if shown else "")
 
 
 class RowArgs(BaseModel):
@@ -242,7 +244,8 @@ class GetRowTool(Tool):
     Args = RowArgs
 
     async def run(self, args: RowArgs, ctx: ToolContext) -> ToolOutput:
-        return ToolOutput(await analyzer_of(ctx).op_get_row(args.row), summary=args.row)
+        analyzer = analyzer_of(ctx)
+        return ToolOutput(await analyzer.op_get_row(args.row), summary=await analyzer.row_label(args.row))
 
 
 class RowFields(BaseModel):
@@ -309,7 +312,8 @@ class UpdateRowTool(Tool):
         fields = args.model_dump(exclude={"row"}, exclude_none=True)
         if not fields:
             raise ToolInputError("Pass at least one field to change.")
-        return ToolOutput(await analyzer_of(ctx).op_update_row(args.row, fields), summary=args.row)
+        analyzer = analyzer_of(ctx)
+        return ToolOutput(await analyzer.op_update_row(args.row, fields), summary=await analyzer.row_label(args.row))
 
 
 class ArchiveRowArgs(BaseModel):
@@ -326,7 +330,8 @@ class ArchiveRowTool(Tool):
     Args = ArchiveRowArgs
 
     async def run(self, args: ArchiveRowArgs, ctx: ToolContext) -> ToolOutput:
-        return ToolOutput(await analyzer_of(ctx).op_archive_row(args.row, args.reason), summary=args.row)
+        analyzer = analyzer_of(ctx)
+        return ToolOutput(await analyzer.op_archive_row(args.row, args.reason), summary=await analyzer.row_label(args.row))
 
 
 class RestoreRowTool(Tool):
@@ -338,7 +343,8 @@ class RestoreRowTool(Tool):
     Args = RowArgs
 
     async def run(self, args: RowArgs, ctx: ToolContext) -> ToolOutput:
-        return ToolOutput(await analyzer_of(ctx).op_restore_row(args.row), summary=args.row)
+        analyzer = analyzer_of(ctx)
+        return ToolOutput(await analyzer.op_restore_row(args.row), summary=await analyzer.row_label(args.row))
 
 
 __all__ = [
