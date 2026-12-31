@@ -70,3 +70,8 @@ ui/dist/
 
 # PDF.js viewer needs its build/ dir (overrides the generic build/ rule above)
 !frontend/public/pdfjs/build/
+
+# the SP 800-171 evaluation data is public; every other data/ folder stays ignored
+!evaluation/data/
+# add after the full re-run
+evaluation/data/docsmind_runs/

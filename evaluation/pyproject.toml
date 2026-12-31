@@ -1,7 +1,7 @@
 [project]
 name = "change-extraction-eval"
 version = "0.1.0"
-description = "Gold standard tools for the PCI DSS v4.0 to v4.0.1 change-analysis evaluation"
+description = "Gold standard tools for the NIST SP 800-53 Rev 4 to Rev 5 change-analysis evaluation"
 requires-python = ">=3.12"
 dependencies = [
   "openpyxl>=3.1",

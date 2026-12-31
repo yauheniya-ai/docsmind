@@ -1,0 +1,32 @@
+experiment: baseline_compare_v2
+description: "Compare all 5 architectures on a small cybersecurity + medtech doc-pair sample."
+created_by: redacted
+backends:
+  - id: chunk_align
+    base_url: http://localhost:8001
+  - id: single_pass
+    base_url: http://localhost:8002
+  - id: parallel_agents
+    base_url: http://localhost:8003
+  - id: column_pipeline
+    base_url: http://localhost:8004
+  - id: chain_of_agents
+    base_url: http://localhost:8005
+document_pairs:
+  - id: cyber_nist_cswp
+    doc_a: cybersecurity/NIST.CSWP.29.pdf
+    doc_b: cybersecurity/NIST.CSWP.04162018.pdf
+    tags: [cybersecurity, nist]
+  - id: cyber_nist_800-171_r2_r3
+    doc_a: cybersecurity/NIST.SP.800-171r3.pdf
+    doc_b: cybersecurity/NIST.SP.800-171r2.pdf
+    tags: [cybersecurity, nist]
+repetitions: 1
+timeout_seconds: 1800
+retry:
+  max_attempts: 2
+  backoff_seconds: 30
+output:
+  db_path: db/results.duckdb
+  export_xlsx: false
+tags: [smoke-test]
