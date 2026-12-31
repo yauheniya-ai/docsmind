@@ -52,10 +52,8 @@ def _line(row: ChangeRow) -> dict:
 
 async def find_duplicate(env: RunEnv, candidate: ChangeRow, existing: list[ChangeRow], *, tool: str) -> Duplicate | None:
     """The row that already covers `candidate`, or None. `existing` is every row of the table, whatever its status."""
-    if candidate.nature == Nature.REMOVED:
-        # the row that absorbed a withdrawn clause does not list its withdrawal
-        ids = row_clause_ids(candidate)
-        existing = [r for r in existing if r.nature == Nature.REMOVED or ids & row_clause_ids(r)]
+    if candidate.nature == Nature.REMOVED:  # no other row lists a withdrawal, also not the one that absorbed the clause
+        existing = [r for r in existing if r.nature == Nature.REMOVED]
     if not existing:
         return None
     # Obvious: the same clause title and the same kind of change.

@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 - The version check is told how long each document is, so a full document whose first page announces its withdrawal is not taken for a changelog.
 - A spreadsheet changelog that ticks the kind of change in separate columns is read correctly. Before, every entry could come out as not compliance-relevant, so nothing was checked against the table.
 - A withdrawn clause is no longer counted as covered, or as a duplicate, because the clause that absorbed it has a row.
+- A withdrawn or merged clause stays "removed": the verifier no longer relabels it "relocated", and the scan adds no second row for the clause that absorbed it or splits a renamed clause into "new" and "removed".
 - Changelog entries without a row are matched against the finished table and checked, even if the model does not ask for it.
 - The scan gives a withdrawn or merged clause its own "removed" row.
 - A verification that reaches its step limit is told to answer, so a reasoning model no longer replies with nothing.

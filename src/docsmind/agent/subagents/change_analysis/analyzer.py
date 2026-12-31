@@ -887,7 +887,11 @@ class ChangeAnalyzer:
             found = (r for n in numbers_in(entry.get("clause", "")) for r in by_id.get(n, []) if covers(entry, r.id))
             hit = next(found, None)
             matches[i] = hit.id if hit is not None else None
-        rest = [i for i, rid in matches.items() if rid is None]
+        # a withdrawal that names its clause is that clause's own removed row or none: no model may give it another
+        rest = [
+            i for i, rid in matches.items()
+            if rid is None and not (entries[i].get("kind") == "removed" and numbers_in(entries[i].get("clause", "")))
+        ]
         if rest:
             try:
                 modelled = await match_entries(self.env, [entries[i] for i in rest], rows)
