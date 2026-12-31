@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "docsmind"
-version = "0.10.6"
+version = "0.10.7"
 description = "Chat with your documents. Version-aware retrieval, change analysis, and an editable table workspace, backed by Postgres/pgvector."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -53,7 +53,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "testcontainers[postgres]>=4.4", "ruff>=0.5", "mypy>=1.10"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "pytest-cov>=5.0", "testcontainers[postgres]>=4.4", "ruff>=0.5", "mypy>=1.10"]
 
 [dependency-groups]
 dev = ["build>=1.6.1", "twine>=7.0.0"]
@@ -65,6 +65,7 @@ docsmind = "docsmind.cli.app:main"
 Homepage = "https://github.com/yauheniya-ai/docsmind"
 Repository = "https://github.com/yauheniya-ai/docsmind"
 Issues = "https://github.com/yauheniya-ai/docsmind/issues"
+Changelog = "https://github.com/yauheniya-ai/docsmind/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/docsmind"]
@@ -84,6 +85,9 @@ markers = [
   "integration: needs Docker (a real Postgres with pgvector)",
   "e2e: runs the real CLI and server as subprocesses; needs Docker",
 ]
+
+[tool.coverage.run]
+relative_files = true # required by the coverage action
 
 [tool.ruff]
 line-length = 100

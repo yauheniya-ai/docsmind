@@ -8,6 +8,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # the coverage action stores its badge data in a branch
+      pull-requests: write # and comments the coverage change on a pull request
     env:
       # Pin every `uv` call in the job to the matrix interpreter. Without this,
       # `uv run` falls back to .python-version (3.12), discards the venv that
@@ -48,7 +51,13 @@ jobs:
         # testcontainers[postgres] pulls pgvector/pgvector and manages its own
         # container via the Docker socket, which GitHub's ubuntu runners expose
         # by default — no separate `services:` postgres block needed.
-        run: uv run pytest -v
+        run: uv run pytest -v --cov=docsmind
+
+      - name: Coverage badge and pull request comment
+        if: matrix.python-version == '3.12'
+        uses: py-cov-action/python-coverage-comment-action@v3
+        with:
+          GITHUB_TOKEN: ${{ github.token }}
 
   build:
     runs-on: ubuntu-latest
