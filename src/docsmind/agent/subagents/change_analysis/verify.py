@@ -38,6 +38,8 @@ log = logging.getLogger(__name__)
 
 MIN_FRAGMENT = 8  # characters; shorter pieces of a proof are not evidence
 MAX_PROOF_CHARS = 1_500
+# what a verifier may correct on the row it checks
+CORRECTABLE = ("nature", "current_clause", "previous_clause", "change_description", "compliance_requirement", "binding")
 
 _CHARS = str.maketrans(
     {
@@ -50,9 +52,17 @@ _CHARS.update(dict.fromkeys(range(0xE000, 0xF900), " "))
 _CHARS.update(dict.fromkeys(map(ord, "\u2022\u2023\u25aa\u25ab\u25cf\u25cb\u25e6\u25a0\u25a1\u00b7"), " "))
 
 
+# A word split at its hyphen by a line break. "pre- and post-" keeps its space.
+_SPLIT_HYPHEN = re.compile(r"(?<=\w)- (?!(?:and|or|to)\b)(?=\w)")
+
+
+_CLAUSE_NUMBER = re.compile(r"^[a-z0-9.()-]*\d[a-z0-9.()-]*\s+")  # "3.4.9 Control ..." -> "Control ..."
+
+
 def squash(text: str) -> str:
-    """Text as compared by the proof checks: case, spacing, quote and dash styles and list bullets ignored."""
-    return " ".join(text.translate(_CHARS).lower().split())
+    """Text as compared by the proof checks: case, spacing, quote and dash styles, list bullets and a
+    line break after a hyphen ("organization- defined") ignored."""
+    return _SPLIT_HYPHEN.sub("-", " ".join(text.translate(_CHARS).lower().split()))
 
 
 @dataclass
@@ -83,6 +93,7 @@ class Verdict:
     # True when the check itself went wrong (no usable answer, a call that broke, a claimed proof
     # that is not in the text) rather than reaching a conclusion: the loop is then relaunched.
     retry: bool = False
+    feedback: str = ""  # what the relaunched loop is told: the failed quote, or where an "absent" phrase was found
 
 
 def _task(
@@ -94,6 +105,7 @@ def _task(
     changelog_mode: bool,
     notes: str,
     retrying: bool = False,
+    feedback: str = "",
 ) -> str:
     b_role = "the changelog of A (not a previous version)" if changelog_mode else "previous version"
     lines = [f"A (current version) = {a.handle} · {a.title}", f"B ({b_role}) = {b.handle} · {b.title}"]
@@ -111,6 +123,8 @@ def _task(
                 "passages exactly from the tool results, and reply with ONLY the JSON object."
             ),
         ]
+        if feedback:
+            lines.append(feedback)
     return "\n".join(lines)
 
 
@@ -132,12 +146,16 @@ async def verify_row(
     verdict stands (an error leaves the row unverified, with a note)."""
     attempts = env.config.change_verify_max_retries + 1
     verdict = Verdict("error", "The check did not run.", retry=True)
+    feedback, hit_reviewed = "", False
     for attempt in range(attempts):
         if attempt:
             env.verify_retries += 1
         verdict = await _verify_once(
-            env, row=row, entry=entry, a=a, b=b, changelog_mode=changelog_mode, notes=notes, retrying=attempt > 0, public=public
+            env, row=row, entry=entry, a=a, b=b, changelog_mode=changelog_mode, notes=notes, retrying=attempt > 0, public=public,
+            feedback=feedback, hit_reviewed=hit_reviewed,
         )
+        feedback = verdict.feedback or feedback
+        hit_reviewed = hit_reviewed or verdict.status == "not_found" and "also appears" in verdict.note
         if not verdict.retry:
             return verdict
         log.warning("Verification attempt %d of %d went wrong: %s", attempt + 1, attempts, verdict.note)
@@ -157,6 +175,8 @@ async def _verify_once(
     notes: str,
     retrying: bool,
     public: bool = False,
+    feedback: str = "",
+    hit_reviewed: bool = False,
 ) -> Verdict:
     system = prompts.VERIFIER
     if changelog_mode:
@@ -168,7 +188,7 @@ async def _verify_once(
     try:
         outcome = await env.loop(
             system=system,
-            task=_task(row, entry, a.doc, b.doc, changelog_mode=changelog_mode, notes=notes, retrying=retrying),
+            task=_task(row, entry, a.doc, b.doc, changelog_mode=changelog_mode, notes=notes, retrying=retrying, feedback=feedback),
             catalog=catalog,
             tool_names=VERIFY_TOOLS + (WEB_TOOLS if public else ()),
             max_steps=env.config.change_verify_max_steps,
@@ -193,6 +213,10 @@ async def _verify_once(
     if not answer.get("verified"):
         return Verdict("not_found", reason or "No proof was found in the text.")
     assert row is not None
+    if entry is None and isinstance(answer.get("row"), dict):  # the change is real, but the row had it wrong
+        corrected = row_from_object({**row_for_model(row), **answer["row"]}, origin=row.origin)
+        if corrected is not None:
+            row = row.model_copy(update={k: getattr(corrected, k) for k in CORRECTABLE})
 
     vision = squash(" ".join(outcome.vision_log))
     proofs, dropped = await _checked_proofs(env, answer.get("proof"), a, b, vision)
@@ -202,27 +226,44 @@ async def _verify_once(
     nature = row.nature
     has_a = any(p.doc == "current" for p in proofs)
     has_b = any(p.doc == "previous" for p in proofs)
+    missing_quotes = [
+        f'{item.get("doc")}: "{" ".join(str(item.get("text") or "").split())[:300]}"'
+        for item in (answer.get("proof") if isinstance(answer.get("proof"), list) else [])
+        if isinstance(item, dict)
+        and not contains_verbatim(str(item.get("text") or ""), (a if str(item.get("doc", "")).upper().startswith("A") else b).squashed)
+    ]
+    quote_feedback = "These quotes are not in the document word for word: " + "; ".join(missing_quotes) if missing_quotes else ""
+
     if changelog_mode:
         if nature == Nature.REMOVED:
             return Verdict("error", "A removal cannot be proven from a changelog alone.")
         if not has_a:
-            return Verdict("not_found", _missing("current version (A)", dropped), proofs, row, retry=True)
+            return Verdict("not_found", _missing("current version (A)", dropped), proofs, row, retry=True, feedback=quote_feedback)
     elif nature == Nature.REMOVED:
         if not has_b:
-            return Verdict("not_found", _missing("previous version (B)", dropped), proofs, row, retry=True)
+            return Verdict("not_found", _missing("previous version (B)", dropped), proofs, row, retry=True, feedback=quote_feedback)
     elif nature == Nature.NEW:
         if not has_a:
-            return Verdict("not_found", _missing("current version (A)", dropped), proofs, row, retry=True)
+            return Verdict("not_found", _missing("current version (A)", dropped), proofs, row, retry=True, feedback=quote_feedback)
     else:
         if not (has_a and has_b):
             side = "current version (A)" if not has_a else "previous version (B)"
-            return Verdict("not_found", _missing(side, dropped), proofs, row, retry=True)
+            return Verdict("not_found", _missing(side, dropped), proofs, row, retry=True, feedback=quote_feedback)
 
     if nature in (Nature.NEW, Nature.REMOVED) and not (changelog_mode and nature == Nature.NEW):
         problem = _absence_problem(answer.get("absence_phrases"), nature, proofs, a, b)
         if problem is not None:
             status, note = problem
-            return Verdict(status, note, proofs, row, retry=status == "error")
+            if status == "error":
+                wanted = "Give absence_phrases of 3 to 8 words, copied word for word from your proof."
+                return Verdict(status, note, proofs, row, retry=True, feedback=f"{note} {wanted}")
+            if not hit_reviewed:  # a shared phrase is a reason to look again, not a disproof
+                again = (
+                    f"{note} Read it there and judge in context. If it is the same clause or requirement, correct the "
+                    f'row (verified true with "row"). If the row is right all the same (reused wording, or the text moved '
+                    f"into another clause when this one was withdrawn), confirm it again."
+                )
+                return Verdict(status, note, proofs, row, retry=True, feedback=again)
 
     return Verdict("verified", reason, proofs, row)
 
@@ -296,6 +337,11 @@ def _absence_problem(raw, nature: Nature, proofs: list[Proof], a: DocText, b: Do
         squashed = squash(str(phrase))
         if len(squashed.split()) >= 3 and squashed in proof_text:
             phrases.append(squashed)
+    if not phrases:  # none given, too short, or taken from the other version: code takes them from the proof itself
+        for proof in proofs:
+            words = _CLAUSE_NUMBER.sub("", squash(proof.text)).split() if proof.doc == proof_side else []
+            if len(words) >= 3:
+                phrases.append(" ".join(words[:8]))
     if not phrases:
         return "error", f"Absence from the {other_name} could not be checked (no usable phrase)."
     for phrase in phrases[:3]:

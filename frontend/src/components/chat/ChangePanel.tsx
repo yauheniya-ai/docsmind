@@ -36,7 +36,7 @@ import { pageCitation } from "@/lib/citations"
 import { cn } from "@/lib/utils"
 
 const NATURES: ChangeNature[] = ["new", "modified", "removed", "editorial", "relocated"]
-const BINDINGS: ChangeBinding[] = ["normative", "recommended", "optional", "informative", "unchanged"]
+const BINDINGS: ChangeBinding[] = ["normative", "recommended", "optional", "informative", "unchanged", "—"]
 
 const NATURE_STYLE: Record<ChangeNature, string> = {
   new: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",

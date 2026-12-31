@@ -530,7 +530,9 @@ async def test_a_spreadsheet_changelog_is_imported_matched_by_clause_number_and_
     llm.queue("decider", text(json.dumps({**VERSIONS, "public": True})))
     llm.queue("scanner", text(scan_text(logon)))
     llm.queue("finder", text(json.dumps(sheet)), text(json.dumps({"found": False, "entries": []})))
-    llm.queue("matcher", text('{"matches": [{"entry": 0, "row": null}]}'))  # only the entry code could not place
+    # only the entry code could not place: at find_changelog, and again at the gap check
+    llm.queue("matcher", *[text('{"matches": [{"entry": 0, "row": null}]}')] * 2)
+    llm.queue("verifier", text(json.dumps({"verified": False, "reason": "Both versions still prohibit it."})))
     llm.queue("agent", tool_use(("check_versions", {})), tool_use(("scan_documents", {})), tool_use(("find_changelog", {})), text("Done."))
     llm.queue("reporter", text("- ok"), text("- ok"))
     first = await chat.compare(repo.v2, repo.v1)
@@ -539,7 +541,7 @@ async def test_a_spreadsheet_changelog_is_imported_matched_by_clause_number_and_
     assert stored["imported"] == 3 and len(stored["entries"]) == 3  # all rows, not what a model could retype
     assert stored["matched"] == 1  # 03.01.08 matches the scan row by number; 03.05.08 has no row
     assert stored["unmatched"] == ["03.05.08 / 3.5.8: Password reuse prohibition removed"]
-    assert len(llm.calls_for("matcher")) == 1  # one call, for the one entry code could not place
+    assert stored["claimed_not_found"] == stored["unmatched"]  # checked although the model did not ask
 
     # A later search that finds nothing must not wipe the changelog that was found.
     llm.queue("agent", tool_use(("find_changelog", {})), text("Searched again."))

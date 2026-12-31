@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from docsmind.agent.subagents.change_analysis.env import RunEnv
 from docsmind.agent.subagents.change_analysis.matching import row_clause_ids, row_handle, title_key
-from docsmind.domain.changes import ChangeRow
+from docsmind.domain.changes import ChangeRow, Nature
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,10 @@ def _line(row: ChangeRow) -> dict:
 
 async def find_duplicate(env: RunEnv, candidate: ChangeRow, existing: list[ChangeRow], *, tool: str) -> Duplicate | None:
     """The row that already covers `candidate`, or None. `existing` is every row of the table, whatever its status."""
+    if candidate.nature == Nature.REMOVED:
+        # the row that absorbed a withdrawn clause does not list its withdrawal
+        ids = row_clause_ids(candidate)
+        existing = [r for r in existing if r.nature == Nature.REMOVED or ids & row_clause_ids(r)]
     if not existing:
         return None
     # Obvious: the same clause title and the same kind of change.

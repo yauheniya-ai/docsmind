@@ -80,6 +80,7 @@ class RunEnv:
         tool: str = "other",
     ) -> LLMResponse:
         self.model_calls += 1
+        max_tokens = max(max_tokens, self.config.change_min_output_tokens)
         response = await llm.complete(
             [Message(role="user", content=user)],
             system=[SystemBlock(text=system, cache=True)],
@@ -118,6 +119,7 @@ class RunEnv:
             tools=registry.specs(),
         )
         loop_emit = emit or silent
+        max_tokens = max(max_tokens, self.config.change_min_output_tokens)
         ctx = ToolContext(
             repo=self.repo,
             catalog=catalog,

@@ -37,6 +37,7 @@ class Binding(str, Enum):
     OPTIONAL = "optional"
     INFORMATIVE = "informative"
     UNCHANGED = "unchanged"
+    NONE = "—"  # removed rows: nothing is left to bind
 
 
 # What models write instead of the exact words, mapped to the exact words.
@@ -59,6 +60,8 @@ BINDING_ALIASES = {
     "informational": "informative",
     "none": "unchanged",
     "n/a": "unchanged",
+    "-": "—",
+    "–": "—",
 }
 
 # Editing any of these changes the claim a row makes, so earlier verification no longer applies.
@@ -147,15 +150,19 @@ class ChangeRow(BaseModel):
 
     @property
     def actionable(self) -> bool:
-        """A compliance delta exists and it is normative. Only these rows are verified in depth."""
-        return self.nature in SUBSTANTIVE and self.has_delta and self.binding == Binding.NORMATIVE
+        """A compliance delta exists and it is normative, or a requirement was removed (its binding is "—").
+        Only these rows are verified in depth."""
+        if self.nature not in SUBSTANTIVE or not self.has_delta:
+            return False
+        return self.nature == Nature.REMOVED or self.binding == Binding.NORMATIVE
 
     def checked(self) -> ChangeRow:
         """Apply the rules the model is not trusted to follow.
 
         - Editorial and relocated rows change no requirement: binding is `unchanged`,
           compliance requirement is 'No change'.
-        - Only new, modified and removed rows may carry a normative, recommended or optional binding.
+        - Only new and modified rows may carry a normative, recommended or optional binding.
+        - A removed row has no binding: "—".
         """
         row = self.model_copy(deep=True)
         if row.nature == Nature.NEW:
@@ -163,7 +170,11 @@ class ChangeRow(BaseModel):
         if row.nature in (Nature.EDITORIAL, Nature.RELOCATED):
             row.binding = Binding.UNCHANGED
             row.compliance_requirement = NO_CHANGE
-        elif row.binding == Binding.UNCHANGED and not row.has_delta:
+        elif row.nature == Nature.REMOVED:
+            row.binding = Binding.NONE
+        elif row.binding == Binding.NONE:
+            row.binding = Binding.UNCHANGED
+        if row.binding == Binding.UNCHANGED and not row.has_delta:
             row.compliance_requirement = NO_CHANGE
         if not row.compliance_requirement.strip():
             row.compliance_requirement = NO_CHANGE

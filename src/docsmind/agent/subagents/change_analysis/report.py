@@ -185,13 +185,15 @@ def _changelog_lines(changelog: dict, *, changelog_mode: bool) -> list[str]:
 
 def _verification_line(rows: list[ChangeRow], stats: dict, c: dict) -> str:
     """What was checked against the text, and what was not: everything about verification lives here."""
+    attempted = stats.get("verify_attempted", 0)
+    what = "rows" if attempted > c["actionable"] else "compliance-relevant rows"  # every row, when all are verified
     line = (
-        f"- Verification: {stats.get('verify_attempted', 0)} compliance-relevant rows checked against the text; "
+        f"- Verification: {attempted} {what} checked against the text; "
         f"{c['verified']} verified with verbatim proof, {stats.get('verify_errors', 0)} could not be checked. "
         "A candidate change without proof in the text is not listed."
     )
     open_critical = sum(r.actionable and not r.verified for r in rows)
-    others = sum(not r.actionable for r in rows)
+    others = sum(not r.actionable and not r.verified for r in rows)
     if open_critical:
         line += f" {open_critical} compliance-relevant row{'s are' if open_critical != 1 else ' is'} not verified yet."
     if others:

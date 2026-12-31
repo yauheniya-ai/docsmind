@@ -95,6 +95,12 @@ class DocsmindConfig(BaseSettings):
     change_scan_max_output_tokens: int = 32_000  # per call; a cut-off call is resumed automatically
     change_scan_max_retries: int = 3  # relaunches of a failed or cut-off scan call
     change_verify_parallel: int = 4  # rows verified at the same time
+    # By default only compliance-relevant (actionable) rows are verified; editorial, relocated and
+    # non-normative rows are added as the scan found them. True verifies every row (used for evaluations).
+    change_verify_all: bool = False
+    # The least every model call of a change analysis may write (scan and vision have their own limits).
+    # Reasoning tokens count against it: a small limit cuts such a model off before it has answered.
+    change_min_output_tokens: int = 16_000
     change_verify_max_steps: int = 8  # tool-loop steps per row
     # A verification that fails for a technical reason (the model gave no usable answer, a call
     # broke) is relaunched this many times before the row is left unverified.

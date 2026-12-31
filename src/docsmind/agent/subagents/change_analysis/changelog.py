@@ -72,6 +72,32 @@ def _kind_of(text: str) -> str:
     return "other"
 
 
+_MARKS = frozenset({"x", "✓", "✔", "✗", "☒", "■", "●", "yes", "y", "1", "true"})
+
+
+def _mark_columns(header: list[str], data: list[list[str]]) -> dict[int, str]:
+    """Columns that only tick a box, and whose header names a kind of change: index -> header."""
+    found: dict[int, str] = {}
+    for i, name in enumerate(header):
+        values = {_cell(row, i).lower() for row in data} - {""}
+        known = _kind_of(name) != "other" or any(w in name.lower() for w in _NO_CHANGE)
+        if values and values <= _MARKS and known:
+            found[i] = name
+    return found
+
+
+def _kind_of_marks(names: list[str]) -> str:
+    """The kind of a row from the headers of its ticked columns. Withdrawal and change outrank "no significant
+    change", which outranks "new": next to it, a "New parameter" tick does not make the requirement new."""
+    kinds = {_kind_of(n) for n in names}
+    for kind in ("removed", "modified"):
+        if kind in kinds:
+            return kind
+    if any(w in n.lower() for n in names for w in _NO_CHANGE):
+        return "other"
+    return "new" if "new" in kinds else "other"
+
+
 def _names(value: object) -> list[str]:
     if isinstance(value, str):
         return [value] if value.strip() else []
@@ -120,18 +146,30 @@ async def entries_from_table(env: RunEnv, spec: dict) -> list[dict]:
             text_idx = [i for i in (_column(header, n) for n in text_cols) if i is not None]
             kind_idx = [i for i in (_column(header, n) for n in kind_cols) if i is not None]
             entries: list[dict] = []
+            marks = _mark_columns(header, rows[h + 1 :])
+            said_no_change = False
             for row in rows[h + 1 :]:
                 clause = " / ".join(c for c in (_cell(row, i) for i in clause_idx) if c)
                 text = " ".join(c for c in (_cell(row, i) for i in text_idx) if c)
                 if not clause and not text:
                     continue
-                kind = _kind_of(" ".join(_cell(row, i) for i in kind_idx)) if kind_idx else "modified"
+                if marks:
+                    ticked = [name for i, name in marks.items() if _cell(row, i)]
+                    kind = _kind_of_marks(ticked)
+                else:
+                    ticked = [_cell(row, i) for i in kind_idx]
+                    kind = _kind_of(" ".join(ticked)) if kind_idx else "modified"
+                said_no_change = said_no_change or any(w in n.lower() for n in ticked for w in _NO_CHANGE)
                 entries.append(
                     {"clause": clause, "kind": kind, "text": text[:600], "compliance_relevant": kind in ("new", "modified", "removed")}
                 )
                 if len(entries) >= MAX_TABLE_ENTRIES:
                     break
             if entries:
+                if not said_no_change and all(e["kind"] == "other" for e in entries):
+                    # the kind column says nothing that can be read: check every entry rather than none
+                    for e in entries:
+                        e["kind"], e["compliance_relevant"] = "modified", True
                 return entries
     return []
 

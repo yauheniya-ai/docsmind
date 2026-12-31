@@ -427,7 +427,7 @@ def script(
         llm.queue("verifier", verifier(verifiers))
 
 
-async def test_pipeline_builds_a_verified_table_and_drops_what_it_could_not_prove(agent, llm, changes):
+async def test_pipeline_builds_a_table_and_marks_what_it_could_not_prove(agent, llm, changes):
     repo = VersionsRepo()
     fabricated = {
         "verified": True,
@@ -440,7 +440,7 @@ async def test_pipeline_builds_a_verified_table_and_drops_what_it_could_not_prov
         llm,
         scan=scan_text(INVOICES, ENCRYPTION, LOGS, WORDING),
         verifiers={"Invoice retention": INVOICES_PROOF, "Backup encryption": ENCRYPTION_PROOF, "Log retention": fabricated},
-        verifier_calls=2 + 4,  # the fabricated proof is tried again 3 times before the row is dropped
+        verifier_calls=2 + 4,  # the fabricated proof is tried again 3 times before the row is left unverified
     )
     events = []
     result = await agent(repo).compare(repo.v2, repo.v1, on_event=events.append)
@@ -448,7 +448,7 @@ async def test_pipeline_builds_a_verified_table_and_drops_what_it_could_not_prov
     assert result.analysis is not None and result.analysis.status == "done"
     assert result.analysis.current_version_id == repo.v2 and result.analysis.previous_version_id == repo.v1
     by_clause = {r.current_clause: r for r in result.rows}
-    assert set(by_clause) == {"Invoice retention", "Backup encryption", "Staff devices wording"}
+    assert set(by_clause) == {"Invoice retention", "Backup encryption", "Staff devices wording", "Log retention"}
 
     invoices = by_clause["Invoice retention"]
     assert invoices.verified and {(p.doc, p.page) for p in invoices.proof} == {("current", 1), ("previous", 1)}
@@ -457,9 +457,11 @@ async def test_pipeline_builds_a_verified_table_and_drops_what_it_could_not_prov
     wording = by_clause["Staff devices wording"]
     assert not wording.verified and not wording.actionable  # only actionable rows are verified
 
-    # The unproven row is gone: not in the table, not in the report, not stored anywhere.
+    # A quote that is not in the document is a failed check, not a disproof: the row stays, unverified.
+    logs = by_clause["Log retention"]
+    assert not logs.verified and "did not match" in logs.verification_note
+    assert "not in the document word for word" in llm.calls_for("verifier")[-1]["messages"][0].content
     report = result.analysis.report
-    assert "Log retention" not in report and "not_found" not in result.analysis.meta
     headings = [line for line in report.splitlines() if line.startswith("## ")]
     assert headings == ["## Compliance impact", "## Changes", "## Methodology"]  # in this order, and nothing else
     assert str(result.analysis.id) in result.message
@@ -471,13 +473,13 @@ async def test_pipeline_builds_a_verified_table_and_drops_what_it_could_not_prov
     kinds = [e.type for e in events]
     assert kinds[0] == "subagent_start" and kinds[-1] == "subagent_end"
     assert kinds.count("analysis_start") == 1 and kinds.count("change_row") == 4
-    assert kinds.count("change_row_removed") == 1 and "analysis_done" in kinds
+    assert "change_row_removed" not in kinds and "analysis_done" in kinds
 
     stored = await changes.list_rows(result.analysis.id)
     assert [r.id for r in stored] == [r.id for r in result.rows]
 
 
-async def test_pipeline_rejects_a_new_clause_whose_text_is_in_the_previous_version(agent, llm):
+async def test_a_phrase_found_in_the_other_version_is_judged_again_not_rejected(agent, llm):
     repo = VersionsRepo()
     claim = {
         "verified": True,
@@ -485,11 +487,13 @@ async def test_pipeline_rejects_a_new_clause_whose_text_is_in_the_previous_versi
         "absence_phrases": ["logs are kept for 90 days"],
     }
     new_logs = {**LOGS, "nature": "new", "previous_clause": ""}
-    script(llm, scan=scan_text(new_logs), verifiers={"Log retention": claim})
+    script(llm, scan=scan_text(new_logs), verifiers={"Log retention": claim}, verifier_calls=2)
     result = await agent(repo).compare(repo.v2, repo.v1)
-    assert result.rows == []  # a finished check that finds the text in B is a conclusion: no relaunch
-    assert len(llm.calls_for("verifier")) == 1
-    assert not result.analysis.report  # nothing in the table: nothing to report
+    # a phrase found in B is shown to the verifier once; if it still holds the row is new, that judgement counts
+    (row,) = result.rows
+    assert row.verified and row.nature == Nature.NEW
+    calls = llm.calls_for("verifier")
+    assert len(calls) == 2 and "also appears" in calls[1]["messages"][0].content
 
 
 async def test_a_check_that_goes_wrong_is_started_again(agent, llm):
@@ -507,11 +511,11 @@ async def test_a_check_that_goes_wrong_is_started_again(agent, llm):
 
 async def test_a_row_stays_unverified_only_after_every_relaunch_failed(agent, llm, changes):
     repo = VersionsRepo()
-    no_phrases = {**ENCRYPTION_PROOF, "proof": [{"doc": "A", "page": 2, "text": "Encryption at rest is mandatory for all backups."}], "absence_phrases": []}
+    no_phrases = {**ENCRYPTION_PROOF, "proof": [{"doc": "A", "page": 2, "text": "Encryption at"}], "absence_phrases": []}
     script(llm, scan=scan_text(ENCRYPTION, WORDING), verifiers={"Backup encryption": no_phrases}, verifier_calls=4)
     result = await agent(repo).compare(repo.v2, repo.v1)
-    # a check that could not run is no conclusion: the candidate stays pending, unverified, with the reason
-    (row,) = await changes.list_rows(result.analysis.id, status="candidate")
+    # a check that could not run is no conclusion: the row is in the table, unverified, with the reason
+    (row,) = [r for r in result.rows if r.current_clause == "Backup encryption"]
     assert not row.verified and "could not be checked" in (row.verification_note or "")
     assert "tried 4 times" in row.verification_note
     assert result.analysis.meta["verify_errors"] == 1 and len(llm.calls_for("verifier")) == 4
@@ -592,7 +596,7 @@ async def test_verify_existing_rechecks_a_row_that_could_not_be_checked(agent, l
     chat_agent = agent(repo)
     script(llm, scan=scan_text(INVOICES, WORDING), verifiers={"Invoice retention": "I could not decide."}, verifier_calls=4)
     result = await chat_agent.compare(repo.v2, repo.v1)
-    (row,) = await changes.list_rows(result.analysis.id, status="candidate")  # the check could not run: still pending
+    (row,) = [r for r in result.rows if r.current_clause == "Invoice retention"]  # the check could not run: unverified
     assert not row.verified and "no usable result" in row.verification_note
 
     llm.queue("verifier", verifier({"Invoice retention": INVOICES_PROOF}))
@@ -794,3 +798,43 @@ async def test_create_file_exports_the_change_table_and_filters(config, changes,
 async def test_create_file_without_an_analysis_is_an_error_the_model_can_read(config, changes):
     out = await _call(_ctx(config, changes=changes), "create_file", {"filename": "t", "format": "csv", "source": {}})
     assert out.is_error and "no change analysis yet" in out.content.lower()
+
+
+def test_removed_rows_have_no_binding_and_stay_actionable():
+    removed = ChangeRow(previous_clause="4.1", nature=Nature.REMOVED, compliance_requirement="Encrypt", binding=Binding.NORMATIVE).checked()
+    assert removed.binding == Binding.NONE and removed.actionable
+    assert ChangeRow(nature=Nature.MODIFIED, compliance_requirement="Encrypt", binding=Binding.NONE).checked().binding == Binding.UNCHANGED
+
+
+def test_proof_ignores_a_line_break_after_a_hyphen():
+    from docsmind.agent.subagents.change_analysis.verify import contains_verbatim, squash
+
+    document = squash("every organization- defined frequency, pre- and post-incident")
+    assert contains_verbatim("organization-defined frequency", document)
+    assert contains_verbatim("pre- and post-incident", document)
+
+
+async def test_the_verifier_corrects_a_wrong_nature_instead_of_dropping_the_row(agent, llm):
+    repo = VersionsRepo()
+    new_logs = {**LOGS, "nature": "new", "previous_clause": ""}
+    relabelled = {
+        "verified": True,
+        "row": {"nature": "modified", "previous_clause": "Log retention", "compliance_requirement": "Keep logs 90 days", "binding": "normative"},
+        "proof": [
+            {"doc": "A", "page": 1, "text": "Logs are kept for 90 days."},
+            {"doc": "B", "page": 1, "text": "Logs are kept for 90 days."},
+        ],
+    }
+    script(llm, scan=scan_text(new_logs), verifiers={"Log retention": relabelled}, verifier_calls=1)
+    result = await agent(repo).compare(repo.v2, repo.v1)
+    (row,) = result.rows
+    assert row.verified and row.nature == Nature.MODIFIED and row.previous_clause == "Log retention"
+
+
+def test_a_withdrawal_is_not_covered_by_the_row_that_absorbed_it_and_ticked_columns_give_the_kind():
+    from docsmind.agent.subagents.change_analysis.changelog import _kind_of_marks, _mark_columns
+
+    header = ["Identifier", "No Significant Change", "Significant Change", "New ODP", "New Requirement", "Withdrawn Requirement"]
+    data = [["3.1.1", "", "X", "X", "", ""], ["3.1.14", "", "", "", "", "X"], ["3.1.2", "X", "", "X", "", ""], ["new", "", "", "X", "X", ""]]
+    marks = _mark_columns(header, data)
+    assert [_kind_of_marks([n for i, n in marks.items() if row[i]]) for row in data] == ["modified", "removed", "other", "new"]

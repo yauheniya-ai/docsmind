@@ -2,7 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.10.6] - 2026-12-21
+## [0.10.7] - 2026-12-31
+
+### Added
+
+- `DOCSMIND_CHANGE_VERIFY_ALL=true` verifies every row, including editorial, relocated and non-normative ones. By default only compliance-relevant rows are verified, as before.
+
+### Changed
+
+- A removed row has binding "—", as there is nothing left to bind. It still counts as compliance-relevant and keeps the requirement that no longer applies. Run `alembic upgrade head` (migration 0010).
+- The verifier judges a change as a whole: when a change is real but the row has it wrong (e.g. "new" although the previous version had the clause), it corrects the row instead of rejecting it.
+- A row whose verification failed or stayed open remains in the table, marked unverified. Only a row whose change is not in the documents is archived.
+- The Change Analyzer's rules are shorter.
+
+### Fixed
+
+- A quoted proof is no longer rejected because a line break split a word at its hyphen ("organization- defined").
+- A "new" or "removed" row is no longer rejected only because a phrase of it also appears in the other version. The verifier reads the passage in context and decides.
+- A retried verification is told which quotes were not found word for word, or that no usable absence phrase was given, instead of starting again without that information.
+- With a reasoning model, rows are no longer left unverified with "The verifier gave no usable result" because its reasoning used up the output limit. Every model call of a change analysis may now write at least `DOCSMIND_CHANGE_MIN_OUTPUT_TOKENS` (16,000).
+- The version check no longer silently takes the first document as the newer one when it gets no answer: it asks again, and says so if that fails too.
+- The version check is told how long each document is, so a full document whose first page announces its withdrawal is not taken for a changelog.
+- A spreadsheet changelog that ticks the kind of change in separate columns is read correctly. Before, every entry could come out as not compliance-relevant, so nothing was checked against the table.
+- A withdrawn clause is no longer counted as covered, or as a duplicate, because the clause that absorbed it has a row.
+- Changelog entries without a row are matched against the finished table and checked, even if the model does not ask for it.
+- The scan gives a withdrawn or merged clause its own "removed" row.
+- A verification that reaches its step limit is told to answer, so a reasoning model no longer replies with nothing.
+- A "new" or "removed" row no longer fails because the verifier's absence phrases are unusable: they are then taken from the proof.
+- The report no longer calls rows "not verified" that were verified with `DOCSMIND_CHANGE_VERIFY_ALL`.
+
+## [0.10.6] - 2026-12-30
 
 ### Added
 

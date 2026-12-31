@@ -247,7 +247,7 @@ export interface AgentInfo {
 // --- change analysis (comparing two versions) ------------------------------------------
 
 export type ChangeNature = "new" | "modified" | "editorial" | "removed" | "relocated"
-export type ChangeBinding = "normative" | "recommended" | "optional" | "informative" | "unchanged"
+export type ChangeBinding = "normative" | "recommended" | "optional" | "informative" | "unchanged" | "—"
 
 /** A verbatim passage that backs a row. `page` is null when it could not be pinned down. */
 export interface ChangeProof {
@@ -357,7 +357,7 @@ export function isActionable(row: ChangeRow): boolean {
   const delta = row.compliance_requirement.trim().toLowerCase()
   return (
     (row.nature === "new" || row.nature === "modified" || row.nature === "removed") &&
-    row.binding === "normative" &&
+    (row.nature === "removed" || row.binding === "normative") &&
     !(["", "no change", "none", "n/a", "-"] as string[]).includes(delta)
   )
 }

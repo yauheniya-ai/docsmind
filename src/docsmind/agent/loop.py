@@ -61,6 +61,9 @@ def prune_messages(messages: list[Message], budget_tokens: int) -> list[Message]
     return pruned
 
 
+LAST_STEP = "This is your last step: no more tool calls. Reply now with your final answer, from what you have found."
+
+
 async def run_tool_loop(
     *,
     llm: LLM,
@@ -103,6 +106,9 @@ async def run_tool_loop(
     for step in range(1, max_steps + 1):
         final_step = step == max_steps
         messages = prune_messages(messages, context_budget_tokens)
+        if final_step and tools and step > 1:
+            # without being told, some models answer a forbidden tool call with nothing at all
+            messages = [*messages, Message(role="user", content=LAST_STEP)]
         response: LLMResponse = await llm.complete(
             messages,
             system=bundle.system,

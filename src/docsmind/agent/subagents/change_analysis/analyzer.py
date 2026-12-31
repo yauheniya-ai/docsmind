@@ -53,7 +53,13 @@ from docsmind.agent.subagents.change_analysis.report import (
 )
 from docsmind.agent.subagents.change_analysis.rows import plain_text, row_to_json
 from docsmind.agent.subagents.change_analysis.scan import ScanFailed, scan
-from docsmind.agent.subagents.change_analysis.verify import DocText, Verdict, squash, verify_row
+from docsmind.agent.subagents.change_analysis.verify import (
+    CORRECTABLE,
+    DocText,
+    Verdict,
+    squash,
+    verify_row,
+)
 from docsmind.agent.subagents.specs import CHANGE_ANALYZER
 from docsmind.agent.tools.base import ToolContext
 from docsmind.domain.agent import AgentEvent, Message, SystemBlock, Usage
@@ -227,7 +233,7 @@ class ChangeAnalyzer:
                 usage=usage,
                 emit=env.emit,
                 max_steps=cfg.change_agent_max_steps,
-                max_tokens=cfg.agent_max_output_tokens * 2,
+                max_tokens=max(cfg.agent_max_output_tokens * 2, cfg.change_min_output_tokens),
                 context_budget_tokens=cfg.agent_context_budget_tokens,
                 stream_text=False,
                 event_tag={"subagent": self.sub_id},
@@ -247,6 +253,7 @@ class ChangeAnalyzer:
         finally:
             await self._record_run(steps, outcome)
 
+        await self._ensure_gaps_checked()
         await self._ensure_report_current()
         if self.analysis is not None:
             if self.analysis.status == "running":
@@ -255,6 +262,21 @@ class ChangeAnalyzer:
                 self._emit("analysis_done", id=str(self.analysis.id), status=self.analysis.status, counts=await self._counts())
         status = await self._status_line()
         return f"{status}\n\n{text}".strip() if status else text
+
+    async def _ensure_gaps_checked(self) -> None:
+        """After a first comparison, changelog entries without a row are checked, whether or not the model asked."""
+        if self.analysis is None or "scan_documents" not in self._tools_called:
+            return
+        try:
+            analysis = await self.env.changes.get_analysis(self.analysis.id)
+            changelog = (analysis.changelog or {}) if analysis else {}
+            if not changelog.get("found") or analysis.mode == "changelog" or "added" in changelog:
+                return
+            self.analysis = analysis
+            a_text, b_text, _prep = await self._ensure_texts()
+            await self._changelog_gaps(a_text, b_text)
+        except Exception:
+            log.exception("Could not check the changelog entries of analysis %s", self.analysis.id)
 
     async def _ensure_report_current(self) -> None:
         """The report always reflects the table: if rows changed (or there is no report yet), it is rewritten
@@ -614,16 +636,20 @@ class ChangeAnalyzer:
         glances = await asyncio.gather(self._glance(first), self._glance(second))
         parts = []
         for tag, doc, glance in (("document_a", first, glances[0]), ("document_b", second, glances[1])):
-            parts.append(f'<{tag} handle="{doc.handle}" title="{doc.title}" label="{doc.label}">\n{glance}\n</{tag}>')
+            parts.append(f'<{tag} handle="{doc.handle}" title="{doc.title}" label="{doc.label}" pages="{doc.page_count}">\n{glance}\n</{tag}>')
         parts.append(f"<diff_ratio>{prep.ratio:.2f}</diff_ratio>")
         if notes:
             parts.append(f"<focus>\n{notes}\n</focus>")
-        answer = (
-            await self.env.json_call(
+        answer = None
+        for _ in range(2):  # no answer means the order of the two versions was not checked: ask again
+            answer = await self.env.json_call(
                 self.env.fast_llm, prompts.DECIDER, "\n".join(parts), max_tokens=700, tool="check_versions"
             )
-            or {}
-        )
+            if answer is not None:
+                break
+        if answer is None:
+            log.warning("The version check gave no usable answer; taking the first document as the newer one")
+            answer = {"explanation": "The version check failed: the first document was taken as the newer one."}
         verdict = str(answer.get("verdict") or "versions").strip().lower()
         return {
             "verdict": verdict if verdict in VERDICTS else "versions",
@@ -744,7 +770,7 @@ class ChangeAnalyzer:
         pending: list[ChangeRow] = []
         promoted = 0
         for row in candidates:
-            if row.actionable:
+            if self._needs_verification(row):
                 pending.append(row)
                 continue
             updated = await self.env.changes.update_row(row.id, status="active")
@@ -762,6 +788,10 @@ class ChangeAnalyzer:
         )
         lines.append(f"- {promoted} editorial, relocated or non-normative candidates were added to the table (not verified).")
         return "\n".join(lines)
+
+    def _needs_verification(self, row: ChangeRow) -> bool:
+        """Compliance-relevant rows always; every row when `change_verify_all` is set."""
+        return row.actionable or self.env.config.change_verify_all
 
     @staticmethod
     def _whole_changelog(prep: Prepared, parts: list[ScanPart]) -> None:
@@ -843,13 +873,19 @@ class ChangeAnalyzer:
     async def _match_entries(self, entries: list[dict], rows: list[ChangeRow]) -> dict:
         """Entry index -> the row that explains it, or None. An entry that names a clause number a row has (03.01.08 in
         one version is 3.1.8 in the other) is matched by code; the rest are matched by a small model."""
-        by_id: dict[str, ChangeRow] = {}
+        by_id: dict[str, list[ChangeRow]] = {}
         for row in rows:
             for ident in row_clause_ids(row):
-                by_id.setdefault(ident, row)
+                by_id.setdefault(ident, []).append(row)
+        removed = {r.id for r in rows if r.nature == Nature.REMOVED}
+
+        def covers(entry: dict, row_id) -> bool:  # "removed" is not covered by the row that absorbed the clause
+            return entry.get("kind") != "removed" or row_id in removed
+
         matches: dict = {}
         for i, entry in enumerate(entries):
-            hit = next((by_id[n] for n in numbers_in(entry.get("clause", "")) if n in by_id), None)
+            found = (r for n in numbers_in(entry.get("clause", "")) for r in by_id.get(n, []) if covers(entry, r.id))
+            hit = next(found, None)
             matches[i] = hit.id if hit is not None else None
         rest = [i for i, rid in matches.items() if rid is None]
         if rest:
@@ -859,7 +895,8 @@ class ChangeAnalyzer:
                 log.warning("Matching changelog entries failed: %s: %s", type(exc).__name__, exc)
                 modelled = {}
             for position, i in enumerate(rest):
-                matches[i] = modelled.get(position)
+                row_id = modelled.get(position)
+                matches[i] = row_id if row_id is not None and covers(entries[i], row_id) else None
         return matches
 
     # -- tool: verify_findings -------------------------------------------------------------------------
@@ -884,9 +921,9 @@ class ChangeAnalyzer:
                 else:
                     targets.append(row)
         elif which == "pending":
-            targets = [r for r in all_rows if r.status == "candidate" and r.actionable]
+            targets = [r for r in all_rows if r.status == "candidate" and self._needs_verification(r)]
         elif which == "unverified":
-            targets = [r for r in all_rows if r.status == "active" and r.actionable and not r.verified]
+            targets = [r for r in all_rows if r.status == "active" and self._needs_verification(r) and not r.verified]
         elif not changelog_gaps:
             raise ToolInputError('Say what to verify: rows=["R3", ...], or which="pending" (candidates) or "unverified".')
 
@@ -962,10 +999,12 @@ class ChangeAnalyzer:
             fields: dict = {"verified": True, "proof": verdict.proof, "verification_note": None}
             if row.status == "candidate":
                 fields["status"] = "active"
+            if verdict.row is not None:  # the verifier may have corrected the nature, clause or delta
+                fields.update({k: getattr(verdict.row, k) for k in CORRECTABLE if getattr(verdict.row, k) != getattr(row, k)})
             updated = await changes.update_row(row.id, **fields)
             pages = ", ".join(sorted({f"{'A' if p.doc == 'current' else 'B'} p.{p.page}" for p in verdict.proof if p.page}))
             outcome = f"verified{' (' + pages + ')' if pages else ''}"
-        elif verdict.status == "not_found" and row.status == "candidate":
+        elif verdict.status == "not_found" and not verdict.retry and row.status == "candidate":
             self.verify_stats["removed"] += 1
             log.info("Archived %s (%s): %s", clause_name(row), row.nature.value, verdict.note)
             await changes.archive_row(row.id, f"No proof in the text: {self._plain(verdict.note)}")
@@ -977,7 +1016,11 @@ class ChangeAnalyzer:
                 note = self._plain(verdict.note)
             else:
                 note = f"Not verified: {self._plain(verdict.note)}"
-            updated = await changes.update_row(row.id, verified=False, proof=[], verification_note=note)
+            # a check that failed or stayed open is no disproof: the change stays visible, marked unverified
+            fields = {"verified": False, "proof": [], "verification_note": note}
+            if row.status == "candidate":
+                fields["status"] = "active"
+            updated = await changes.update_row(row.id, **fields)
             outcome = f"not verified ({_short(note, 100)})"
         if updated is not None:
             self._emit("change_row_update", row=row_to_json(updated))
@@ -998,14 +1041,22 @@ class ChangeAnalyzer:
         changelog = dict(analysis.changelog or {})
         if not changelog.get("found"):
             return ["No changelog is stored: call find_changelog first."]
-        unmatched = [str(label) for label in changelog.get("unmatched") or []]
-        relevant = {_label(e): e for e in changelog.get("entries") or [] if e.get("compliance_relevant")}
-        entries = [relevant[label] for label in unmatched if label in relevant]
+        # matched again: the changelog is often read while the scan is still adding rows
+        relevant = [e for e in changelog.get("entries") or [] if e.get("compliance_relevant")]
+        rows = [r for r in await self.env.changes.list_rows(analysis.id, status=None) if r.status != "archived"]
+        matches = await self._match_entries(relevant, rows) if relevant else {}
+        entries = [relevant[i] for i, rid in matches.items() if rid is None]
+        changelog["matched"] = len(relevant) - len(entries)
+        changelog["unmatched"] = [_label(e) for e in entries]
+        changelog.setdefault("added", [])
+        changelog.setdefault("claimed_not_found", [])
         if not entries:
+            self.analysis = analysis.model_copy(update={"changelog": changelog})
+            await self.env.changes.update_analysis(analysis.id, changelog=changelog)
             return ["Every compliance-relevant changelog entry is covered by a row."]
         checked = entries[:MAX_GAP_CHECKS]
         changelog["unchecked"] = [_label(e) for e in entries[MAX_GAP_CHECKS:]]
-        changelog["added"], changelog["claimed_not_found"] = [], []
+        changelog["claimed_not_found"] = []
         self._status("changelog", f"Checking {len(checked)} changelog entries the table does not cover")
         semaphore = asyncio.Semaphore(self.env.config.change_verify_parallel)
         lines: list[str] = []
@@ -1077,7 +1128,7 @@ class ChangeAnalyzer:
                 "rows": sum(r.origin == "scan" for r in all_rows),
             },
             # compliance-relevant rows that were put to the test, whichever request did it
-            "verify_attempted": sum(r.actionable and (r.verified or bool(r.verification_note)) for r in all_rows),
+            "verify_attempted": sum(self._needs_verification(r) and (r.verified or bool(r.verification_note)) for r in all_rows),
             "verify_removed": sum((r.archive_reason or "").startswith("No proof") for r in all_rows),
             **effort,
         }
@@ -1301,7 +1352,7 @@ class ChangeAnalyzer:
                 f"{duplicate.reason} {hint} Repeating a finding is never right."
             ).replace("  ", " ")
         assert stored is not None
-        note = "" if stored.actionable else " (it is not actionable: editorial or non-normative rows are not verified in depth)"
+        note = "" if self._needs_verification(stored) else " (it is not actionable: editorial or non-normative rows are not verified in depth)"
         return f"Added {row_handle(stored)} to the table, not verified. Call verify_findings on it{note}."
 
     async def op_update_row(self, handle: str, fields: dict) -> str:
